@@ -1,0 +1,414 @@
+{
+  "15BMDFoleySampler": {
+    "root/6": {
+      "source": "Mapping",
+      "target": "键位映射"
+    },
+    "root/7": {
+      "source": "Sample",
+      "target": "采样"
+    },
+    "root/8": {
+      "source": "Level",
+      "target": "电平"
+    },
+    "root/9": {
+      "source": "Filter",
+      "target": "滤波器"
+    },
+    "root/17": {
+      "source": "Foley Event Recorder",
+      "target": "拟音事件录制器"
+    },
+    "root/19": {
+      "source": "Region",
+      "target": "区间"
+    },
+    "root/20": {
+      "source": "Set In",
+      "target": "设入点"
+    },
+    "root/22": {
+      "source": "Set Out",
+      "target": "设出点"
+    },
+    "root/24": {
+      "source": "Play",
+      "target": "播放"
+    },
+    "root/25": {
+      "source": "Loop",
+      "target": "循环"
+    },
+    "root/26": {
+      "source": "Stop",
+      "target": "停止"
+    },
+    "root/28": {
+      "source": "Record Mode",
+      "target": "录制模式"
+    },
+    "root/29": {
+      "source": "Rec",
+      "target": "录制"
+    },
+    "root/30": {
+      "source": "Dub",
+      "target": "叠录"
+    },
+    "root/31": {
+      "source": "Step",
+      "target": "步进"
+    },
+    "root/32": {
+      "source": "Safe",
+      "target": "保护"
+    },
+    "root/34": {
+      "source": "Step Edit",
+      "target": "步进编辑"
+    },
+    "root/37": {
+      "source": "Delete",
+      "target": "删除"
+    },
+    "root/38": {
+      "source": "Audition",
+      "target": "试听"
+    },
+    "root/44": {
+      "source": "Tracks",
+      "target": "轨道"
+    },
+    "root/46": {
+      "source": "Rec",
+      "target": "录制"
+    },
+    "root/47": {
+      "source": "Mute",
+      "target": "静音"
+    },
+    "root/48": {
+      "source": "Play",
+      "target": "播放"
+    },
+    "root/50": {
+      "source": "Rec",
+      "target": "录制"
+    },
+    "root/51": {
+      "source": "Mute",
+      "target": "静音"
+    },
+    "root/52": {
+      "source": "Play",
+      "target": "播放"
+    },
+    "root/54": {
+      "source": "Rec",
+      "target": "录制"
+    },
+    "root/55": {
+      "source": "Mute",
+      "target": "静音"
+    },
+    "root/56": {
+      "source": "Play",
+      "target": "播放"
+    },
+    "root/58": {
+      "source": "Rec",
+      "target": "录制"
+    },
+    "root/59": {
+      "source": "Mute",
+      "target": "静音"
+    },
+    "root/60": {
+      "source": "Play",
+      "target": "播放"
+    },
+    "root/62": {
+      "source": "Master",
+      "target": "主控"
+    },
+    "root/63": {
+      "source": "Level",
+      "target": "电平"
+    },
+    "root/12/1": {
+      "source": "Low",
+      "target": "最低音"
+    },
+    "root/12/2": {
+      "source": "High",
+      "target": "最高音"
+    },
+    "root/12/3": {
+      "source": "Centre",
+      "target": "中心音"
+    },
+    "root/12/4": {
+      "source": "Manual",
+      "target": "手动"
+    },
+    "root/12/5": {
+      "source": "Auto",
+      "target": "自动"
+    },
+    "root/12/9": {
+      "source": "Octave",
+      "target": "八度"
+    },
+    "root/12/10": {
+      "source": "Semi",
+      "target": "半音"
+    },
+    "root/12/11": {
+      "source": "Fine",
+      "target": "微调"
+    },
+    "root/13/1": {
+      "source": "Full",
+      "target": "完整"
+    },
+    "root/13/2": {
+      "source": "Active",
+      "target": "有效区"
+    },
+    "root/13/3": {
+      "source": "Loop",
+      "target": "循环"
+    },
+    "root/13/6": {
+      "source": "Start",
+      "target": "起点"
+    },
+    "root/13/7": {
+      "source": "End",
+      "target": "终点"
+    },
+    "root/13/10": {
+      "source": "Start",
+      "target": "起点"
+    },
+    "root/13/11": {
+      "source": "End",
+      "target": "终点"
+    },
+    "root/13/12": {
+      "source": "No Loop",
+      "target": "不循环"
+    },
+    "root/13/13": {
+      "source": "One Shot",
+      "target": "单次"
+    },
+    "root/13/14": {
+      "source": "Loop",
+      "target": "循环"
+    },
+    "root/14/3": {
+      "source": "Level",
+      "target": "电平"
+    },
+    "root/14/4": {
+      "source": "Pan",
+      "target": "声像"
+    },
+    "root/14/5": {
+      "source": "Vel Sens",
+      "target": "力度灵敏度"
+    },
+    "root/14/6": {
+      "source": "Env Sens",
+      "target": "包络灵敏度"
+    },
+    "root/14/7": {
+      "source": "Attack",
+      "target": "起音时间"
+    },
+    "root/14/8": {
+      "source": "Hold",
+      "target": "保持时间"
+    },
+    "root/14/9": {
+      "source": "Decay",
+      "target": "衰减时间"
+    },
+    "root/14/10": {
+      "source": "Sustain",
+      "target": "维持电平"
+    },
+    "root/14/11": {
+      "source": "Release",
+      "target": "释音时间"
+    },
+    "root/15/3": {
+      "source": "Freq",
+      "target": "频率"
+    },
+    "root/15/5": {
+      "source": "Vel Sens",
+      "target": "力度灵敏度"
+    },
+    "root/15/6": {
+      "source": "Env Sens",
+      "target": "包络灵敏度"
+    },
+    "root/15/8": {
+      "source": "Attack",
+      "target": "起音时间"
+    },
+    "root/15/9": {
+      "source": "Hold",
+      "target": "保持时间"
+    },
+    "root/15/10": {
+      "source": "Decay",
+      "target": "衰减时间"
+    },
+    "root/15/11": {
+      "source": "Sustain",
+      "target": "维持量"
+    },
+    "root/15/12": {
+      "source": "Release",
+      "target": "释音时间"
+    },
+    "root/13/5": {
+      "source": "Range",
+      "target": "范围"
+    },
+    "root/13/9": {
+      "source": "Loop",
+      "target": "循环"
+    },
+    "root/14/2": {
+      "source": "Level",
+      "target": "电平"
+    },
+    "root/15/2": {
+      "source": "Filter",
+      "target": "滤波器"
+    },
+    "root/12/6": {
+      "source": "Auto+Tune",
+      "target": "自动调音"
+    },
+    "root/12/12": {
+      "source": "Track",
+      "target": "音高跟踪"
+    },
+    "root/12/15": {
+      "source": "In Low",
+      "target": "输入下限"
+    },
+    "root/12/16": {
+      "source": "In High",
+      "target": "输入上限"
+    },
+    "root/12/17": {
+      "source": "Out Low",
+      "target": "输出下限"
+    },
+    "root/12/18": {
+      "source": "Out High",
+      "target": "输出上限"
+    },
+    "root/15/7": {
+      "source": "Tracking",
+      "target": "跟踪"
+    }
+  },
+  "5BMDEq": {
+    "root/7": {
+      "source": "Band 1",
+      "target": "频段1"
+    },
+    "root/13": {
+      "source": "Band 2",
+      "target": "频段2"
+    },
+    "root/19": {
+      "source": "Band 3",
+      "target": "频段3"
+    },
+    "root/25": {
+      "source": "Band 4",
+      "target": "频段4"
+    },
+    "root/31": {
+      "source": "Band 5",
+      "target": "频段5"
+    },
+    "root/37": {
+      "source": "Band 6",
+      "target": "频段6"
+    }
+  },
+  "18BMDDialogProcessor": {
+    "root/25": {
+      "source": "Fast",
+      "target": "快速"
+    },
+    "root/26": {
+      "source": "Slow",
+      "target": "慢速"
+    },
+    "root/33": {
+      "source": "Fast",
+      "target": "快速"
+    },
+    "root/34": {
+      "source": "Slow",
+      "target": "慢速"
+    },
+    "root/40": {
+      "source": "Female",
+      "target": "女声"
+    },
+    "root/41": {
+      "source": "Male",
+      "target": "男声"
+    }
+  },
+  "10BMDChainFX": {
+    "root/5": {
+      "source": "Plugin Chain",
+      "target": "插件链"
+    },
+    "root/9": {
+      "source": "Output",
+      "target": "输出"
+    }
+  },
+  "15BMDVocalChannel": {
+    "root/25": {
+      "source": "Equalizer",
+      "target": "均衡器"
+    }
+  },
+  "10BMDLimiter": {
+    "root/10": {
+      "source": "Soft",
+      "target": "柔和"
+    }
+  },
+  "14BMDStereoFixer": {
+    "root/3": {
+      "source": "Format",
+      "target": "处理模式"
+    }
+  },
+  "16BMDLoudnessMeter": {
+    "root/0": {
+      "source": "Pause",
+      "target": "暂停"
+    },
+    "root/1": {
+      "source": "Reset",
+      "target": "重置"
+    }
+  }
+}

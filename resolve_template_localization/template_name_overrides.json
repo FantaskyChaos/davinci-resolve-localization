@@ -1,0 +1,14 @@
+{
+  "entries": [
+    {
+      "english": "Digital Glitch",
+      "chinese": "数字故障",
+      "category": "Edit/Effects",
+      "context": "template-name",
+      "source": "template effect review",
+      "confidence": "high",
+      "status": "approved",
+      "notes": "画面故障特效，不是标题条。Edit/Titles 下的同名模板继续使用全局词库中的标题版译名。"
+    }
+  ]
+}

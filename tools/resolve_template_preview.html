@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Resolve 模板中文化 · 预览器</title>
+<style>
+:root{font:14px -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei",sans-serif;color:#e8edf5;background:#0f1319}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+button,input,select{font:inherit;color:inherit;background:#202732;border:1px solid #3b4655;border-radius:6px;padding:7px 10px}button{cursor:pointer}button:hover{background:#2c3847}
+a{color:#8ab4ff}
+/* header */
+header{padding:16px 22px;border-bottom:1px solid #242c37;display:flex;align-items:center;gap:18px;flex-wrap:wrap;background:#131a22}
+header .brand{font-size:18px;font-weight:650}
+header .sub{color:#97a4b5;font-size:12px}
+.cards{display:flex;gap:10px;flex-wrap:wrap;margin-left:auto}
+.card{background:#171c24;border:1px solid #2c3542;border-radius:10px;padding:10px 14px;min-width:104px;text-align:center}
+.card b{display:block;font-size:20px;font-weight:650;line-height:1.2}
+.card span{color:#8e9caf;font-size:11px}
+.card.approved b{color:#4fd08a}.card.keep b{color:#7ea6ff}.card.pending b{color:#ffb46b}.card.total b{color:#e8edf5}
+/* tabs */
+.tabs{display:flex;gap:6px;padding:10px 22px 0}
+.tab{padding:9px 18px;border:1px solid #2c3542;border-bottom:none;border-radius:8px 8px 0 0;background:#171c24;color:#9fb0c4;font-weight:550}
+.tab.active{background:#1d2530;color:#fff;border-color:#3b4655}
+/* content */
+main{flex:1;min-height:0;display:flex;flex-direction:column}
+.view{display:none;flex:1;min-height:0;flex-direction:column}
+.view.active{display:flex}
+.toolbar{padding:12px 22px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #242c37}
+.toolbar input{width:280px}
+.toolbar .spacer{flex:1}
+.toolbar .hint{color:#8e9caf;font-size:12px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{padding:5px 12px;border-radius:99px;border:1px solid #3b4655;background:#202732;color:#9fb0c4;font-size:12px}
+.chip.active{background:#2c4a6b;color:#fff;border-color:#4a6f9f}
+/* table view */
+.table-wrap{flex:1;min-height:0;overflow:auto;padding:0 22px 22px}
+table{width:100%;border-collapse:collapse;min-width:760px}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid #1f2732;vertical-align:top}
+th{position:sticky;top:0;background:#131a22;color:#aeb9c9;font-size:12px;font-weight:600;z-index:1}
+td.en{font-weight:550;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}
+td.zh{font-size:15px;font-weight:550;color:#eaf2ff}
+td.zh.empty{color:#6b7686;font-style:italic}
+.muted{color:#8e9caf;font-size:12px}
+.badge{display:inline-block;padding:3px 8px;border-radius:99px;font-size:11px;white-space:nowrap}
+.badge.approved{background:#1e4032;color:#63e39b}
+.badge.keep_english{background:#243349;color:#9cc0ff}
+.badge.needs_review{background:#4a3420;color:#ffc58a}
+.badge.untracked{background:#42242f;color:#ff9fb8}
+.row-click{cursor:pointer}.row-click:hover td{background:#161e28}
+.detail{background:#0e141c}
+.detail .files{padding:6px 12px 12px 44px;color:#aeb9c9;font-size:12px;line-height:1.8}
+.tag{display:inline-block;padding:1px 6px;border-radius:4px;background:#273140;color:#9fb0c4;font-size:11px;margin-right:4px}
+/* setting view */
+.setting-view{display:flex;flex:1;min-height:0}
+.side{width:340px;min-width:260px;border-right:1px solid #242c37;overflow:auto;background:#121821}
+.side .cat{padding:8px 16px 4px;color:#7d8ba0;font-size:11px;text-transform:uppercase;letter-spacing:.5px;position:sticky;top:0;background:#121821}
+.side .item{padding:8px 16px;cursor:pointer;border-left:3px solid transparent;display:flex;flex-direction:column;gap:2px}
+.side .item:hover{background:#161e28}
+.side .item.active{background:#1c2734;border-left-color:#4f8ef7}
+.side .item .name{font-size:13px;font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.side .item .meta{font-size:11px;color:#7d8ba0;display:flex;gap:8px}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:middle}
+.dot.approved{background:#3ec47c}.dot.keep_english{background:#6f96e8}.dot.pending{background:#e0964a}
+.detail-panel{flex:1;min-width:0;overflow:auto;padding:18px 22px 40px}
+.detail-panel h2{margin:0 0 4px;font-size:18px}
+.detail-panel .path{color:#7d8ba0;font-size:12px;font-family:ui-monospace,Menlo,monospace;margin-bottom:14px}
+.legend{display:flex;gap:14px;margin-bottom:12px;color:#aeb9c9;font-size:12px;flex-wrap:wrap}
+.disp{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:#161e28;border:1px solid #2c3542;border-radius:8px;padding:10px 14px;margin-bottom:14px}
+.disp .dl{color:#7d8ba0;font-size:12px}
+.disp .en{font-family:ui-monospace,Menlo,monospace;font-size:14px;color:#c8d4e6}
+.disp .zh{font-size:16px;font-weight:650;color:#63e39b}
+.disp .arrow{color:#4f8ef7;font-weight:600}
+.disp .muted{color:#7d8ba0;font-size:12px;font-family:ui-monospace,Menlo,monospace}
+.en-mini{font-family:ui-monospace,Menlo,monospace;color:#7d8ba0}
+.thumb{max-width:250px;max-height:141px;border-radius:8px;border:1px solid #2c3542;margin-bottom:12px;background:#000;display:block}
+.eff-group h3{margin:20px 0 8px;color:#c8d4e6;font-size:15px;border-left:3px solid #4f8ef7;padding-left:10px}
+.empty{padding:50px;text-align:center;color:#8e9caf}
+.cmp{display:grid;grid-template-columns:120px minmax(200px,1fr) minmax(200px,1fr) 110px 70px;align-items:center;min-width:720px}
+.cmp.head{position:sticky;top:0;background:#131a22;color:#aeb9c9;font-size:12px;padding:8px 12px;border-bottom:1px solid #2c3542}
+.cmp.row{border-bottom:1px solid #1f2732}
+.cmp.row>div{padding:8px 12px;overflow:hidden;text-overflow:ellipsis}
+.cmp .f{color:#8e9caf;font-size:12px}
+.cmp .en{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+.cmp .zh{font-size:14px;font-weight:550}
+.cmp .zh.empty{color:#6b7686}
+.arrow{color:#4f8ef7;font-weight:600}
+@media(max-width:900px){.cards{order:3;margin-left:0}.setting-view{flex-direction:column}.side{width:100%;max-height:200px;border-right:none;border-bottom:1px solid #242c37}}
+</style>
+</head>
+<body>
+<header>
+  <div><div class="brand">Resolve 模板中文化 · 预览器</div><div class="sub">21.0.4 · 21.0.40005 · 只读查看，编辑请用审核台（8765）</div></div>
+  <div class="cards">
+    <div class="card total"><b id="cTerms">-</b><span>去重术语</span></div>
+    <div class="card approved"><b id="cApproved">-</b><span>已确认译名</span></div>
+    <div class="card keep"><b id="cKeep">-</b><span>保留英文</span></div>
+    <div class="card pending"><b id="cPending">-</b><span>待处理</span></div>
+    <div class="card total"><b id="cSettings">-</b><span>Setting 文件</span></div>
+    <div class="card total"><b id="cFields">-</b><span>属性出现位置</span></div>
+  </div>
+</header>
+<div class="tabs">
+  <button class="tab active" id="tabTerms">术语对照表</button>
+  <button class="tab" id="tabSettings">按 Setting 浏览</button>
+  <button class="tab" id="tabEffects">效果识别</button>
+</div>
+<main>
+  <!-- 术语对照表 -->
+  <div class="view active" id="viewTerms">
+    <div class="toolbar">
+      <input id="q" placeholder="搜索英文原文、中文译名或分类…">
+      <select id="cat"><option value="">全部分类</option></select>
+      <div class="chips" id="statusChips">
+        <button class="chip active" data-st="">全部</button>
+        <button class="chip" data-st="approved">已确认</button>
+        <button class="chip" data-st="keep_english">保留英文</button>
+        <button class="chip" data-st="needs_review">待审核</button>
+        <button class="chip" data-st="untracked">未收录</button>
+      </div>
+      <span class="spacer"></span>
+      <span class="hint" id="shown">-</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th style="width:34%">英文原文</th><th style="width:30%">中文译文</th><th style="width:110px">状态</th><th style="width:130px">分类</th><th style="width:70px">出现</th><th>字段</th></tr></thead>
+        <tbody id="termsBody"></tbody>
+      </table>
+    </div>
+  </div>
+  <!-- 按 Setting 浏览 -->
+  <div class="view" id="viewSettings">
+    <div class="toolbar">
+      <input id="sq" placeholder="搜索 Setting 名称…">
+      <span class="hint">点击左侧 Setting 查看其内部所有属性名的原文 ↔ 译文对比</span>
+    </div>
+    <div class="setting-view">
+      <aside class="side" id="sideList"></aside>
+      <section class="detail-panel" id="settingDetail"><div class="empty">← 选择一个 Setting 查看属性对比</div></section>
+    </div>
+  </div>
+  <div class="view" id="viewEffects">
+    <div class="toolbar">
+      <input id="eq" placeholder="搜索英文名、译名或效果描述…">
+      <span class="hint">每个标题模板的实际效果，供重新命名参考</span>
+    </div>
+    <div class="table-wrap" id="effectsWrap"></div>
+  </div>
+</main>
+<script>
+let data=null, statusFilter="", termFilter={q:"",cat:"",st:""}, activeSetting=null;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const label=s=>({approved:'已确认',needs_review:'待审核',keep_english:'保留英文',untracked:'未收录'})[s]||s;
+function fieldTag(f){return f==='LINKS_Name'?'<span class="tag" title="输入链接名">LINKS_Name</span>':'<span class="tag" title="节点/工具名">Name</span>'}
+async function load(){data=await (await fetch("/api/data")).json();
+  $("cTerms").textContent=data.counts.terms;$("cApproved").textContent=data.counts.approved;
+  $("cKeep").textContent=data.counts.keep_english;$("cPending").textContent=data.counts.needs_review+data.counts.untracked;
+  $("cSettings").textContent=data.counts.settings;$("cFields").textContent=data.counts.fields;
+  const catSel=$("cat");for(const c of data.categories){let o=document.createElement("option");o.value=c;o.textContent=(data.categoryMap[c]||c);catSel.append(o)}
+  renderTerms();renderSide();}
+
+// ---------- terms view ----------
+function filteredTerms(){let q=termFilter.q.toLowerCase();return data.terms.filter(t=>{
+  if(statusFilter&&t.status!==statusFilter)return false;
+  if(termFilter.cat&&!t.categories.includes(termFilter.cat))return false;
+  if(q&&![t.english,t.chinese,t.categories.join(' ')].join(' ').toLowerCase().includes(q))return false;
+  return true})}
+function renderTerms(){let rs=filteredTerms();$("shown").textContent=`显示 ${rs.length} / ${data.terms.length} 条术语`;
+  let html="";for(const t of rs){
+    let zh=t.chinese?`${esc(t.chinese)}`:(t.status==='keep_english'?'<span class="muted">（保留英文原文）</span>':'<span class="muted">（未译）</span>');
+    let cats=t.categories.map(c=>`<span class="tag">${esc(data.categoryMap[c]||c)}</span>`).join(' ');
+    let fields=t.fields.map(fieldTag).join(' ');
+    html+=`<tr class="row-click" data-en="${esc(t.english)}">
+      <td class="en">${esc(t.english)}</td>
+      <td class="zh ${t.chinese?'':'empty'}">${zh}</td>
+      <td><span class="badge ${t.status}">${label(t.status)}</span></td>
+      <td class="muted">${cats}</td>
+      <td class="muted">${t.count}</td>
+      <td>${fields}</td></tr>`;
+    html+=`<tr class="detail" data-detail="${esc(t.english)}" style="display:none"><td colspan="6"><div class="files"><b>出现在：</b><br>${t.files.map(esc).join('<br>')}</div></td></tr>`;
+  }
+  $("termsBody").innerHTML=html||'<tr><td colspan="6" class="empty">没有符合条件的术语</td></tr>';
+  document.querySelectorAll('#termsBody .row-click').forEach(tr=>tr.onclick=()=>{
+    let d=document.querySelector(`[data-detail="${CSS.escape(tr.dataset.en)}"]`);
+    d.style.display=d.style.display==='none'?'table-row':'none';});}
+
+// ---------- settings view ----------
+function renderSide(){let q=$("sq").value.trim().toLowerCase();
+  let groups={};for(const s of data.settings){if(q&&!s.name.toLowerCase().includes(q)&&!s.category.toLowerCase().includes(q))continue;(groups[s.category]=groups[s.category]||[]).push(s)}
+  let html="";for(const cat of Object.keys(groups)){html+=`<div class="cat">${esc(data.categoryMap[cat]||cat)}</div>`;
+    for(const s of groups[cat]){let dots=[];
+      if(s.approved)dots.push(`<span class="dot approved"></span>已译 ${s.approved}`);
+      if(s.keep_english)dots.push(`<span class="dot keep_english"></span>英文 ${s.keep_english}`);
+      if(s.pending)dots.push(`<span class="dot pending"></span>待审 ${s.pending}`);
+      html+=`<div class="item ${activeSetting===s.file?'active':''}" data-file="${esc(s.file)}"><div class="name" title="${esc(s.file)}">${esc(s.display.chinese||s.name)}</div><div class="meta"><span class="en-mini">${esc(s.name)}</span>${dots.length?' · '+dots.join(''):''}</div></div>`}}
+  $("sideList").innerHTML=html||'<div class="empty">无匹配</div>';
+  document.querySelectorAll('#sideList .item').forEach(el=>el.onclick=()=>{activeSetting=el.dataset.file;renderSide();renderDetail(activeSetting)})}
+
+function renderDetail(file){let s=data.settings.find(x=>x.file===file);if(!s)return;
+  let rows=s.rows.map(r=>{let zh=r.chinese?esc(r.chinese):(r.status==='keep_english'?'（保留英文原文）':'—');return `<div class="cmp row"><div class="f">${fieldTag(r.field)}</div><div class="en">${esc(r.english)}</div><div class="zh ${r.chinese?'':'empty'}">${zh}</div><div><span class="badge ${r.status}">${label(r.status)}</span></div><div class="muted">L${r.line}</div></div>`}).join('');
+  let disp=s.display;let dispHtml=disp.chinese?`<div class="disp"><span class="dl">模板显示名</span><span class="en">${esc(disp.english)}</span><span class="arrow">→</span><span class="zh">${esc(disp.chinese)}</span><span class="muted">${esc(disp.renamed)}</span></div>`:`<div class="disp"><span class="dl">模板显示名</span><span class="en">${esc(disp.english)}</span><span class="muted">（保留英文原文）</span></div>`;
+$("settingDetail").innerHTML=`<img class="thumb" src="/thumb/${encodeURIComponent(s.thumb)}" onerror="this.style.display='none'">
+    <h2>${esc(s.name)}</h2>
+    <div class="path">${esc(s.file)}</div>
+    ${dispHtml}
+    <div class="legend"><span><span class="dot approved"></span>已译 ${s.approved}</span><span><span class="dot keep_english"></span>保留英文 ${s.keep_english}</span><span><span class="dot pending"></span>待处理 ${s.pending}</span></div>
+    <div class="cmp head"><div>字段</div><div>英文原文</div><div>中文译文</div><div>状态</div><div>行号</div></div>
+    ${rows}`;}
+
+function renderEffects(){let q=($("eq").value||'').trim().toLowerCase();let html='';for(const g of (data.effects||[])){let items=g.items.filter(it=>!q||[it.en,it.zh,it.effect].join(' ').toLowerCase().includes(q));if(!items.length)continue;html+=`<div class="eff-group"><h3>${esc(g.title)}</h3><table><thead><tr><th style="width:30%">英文</th><th style="width:22%">当前译名</th><th>实际效果</th></tr></thead><tbody>`;for(const it of items){html+=`<tr><td class="en">${esc(it.en)}</td><td>${esc(it.zh||it.en)}</td><td class="muted">${esc(it.effect)}</td></tr>`}html+=`</tbody></table></div>`}$("effectsWrap").innerHTML=html||'<div class="empty">无匹配</div>'}
+
+// ---------- wiring ----------
+function activate(id,view){document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));$(id).classList.add('active');$(view).classList.add('active')}
+$("tabTerms").onclick=()=>activate('tabTerms','viewTerms');
+$("tabSettings").onclick=()=>activate('tabSettings','viewSettings');
+$("tabEffects").onclick=()=>{activate('tabEffects','viewEffects');renderEffects()};
+$("q").oninput=e=>{termFilter.q=e.target.value;renderTerms()};
+$("cat").onchange=e=>{termFilter.cat=e.target.value;renderTerms()};
+$("sq").oninput=renderSide;
+$("eq").oninput=renderEffects;
+document.querySelectorAll('#statusChips .chip').forEach(b=>b.onclick=()=>{
+  statusFilter=b.dataset.st;document.querySelectorAll('#statusChips .chip').forEach(x=>x.classList.remove('active'));b.classList.add('active');renderTerms()});
+load().catch(e=>{$("termsBody").innerHTML='<tr><td colspan="6" class="empty">加载失败：'+esc(e.message)+'</td></tr>'});
+</script>
+</body></html>

@@ -1,0 +1,13 @@
+.DS_Store
+._*
+__pycache__/
+*.pyc
+build/
+release/
+dist/
+images/
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk

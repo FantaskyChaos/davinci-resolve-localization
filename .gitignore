@@ -1,0 +1,24 @@
+# 系统与缓存
+.DS_Store
+._*
+__pycache__/
+*.pyc
+*.pyo
+
+# 编译产物与安装包
+build/
+release/
+dist/
+*.pkg
+*.dmg
+*.zip
+*.obj
+*.exp
+*.lib
+*.pdb
+*.ilk
+
+# 非本仓库的本地素材、案例与杂项
+/模板案例/
+/其他/
+/群聊：脏鱼奇芬达.png

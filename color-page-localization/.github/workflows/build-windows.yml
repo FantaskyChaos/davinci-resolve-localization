@@ -1,0 +1,87 @@
+name: Build Windows ColorPageLocalization
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (leave empty to use script default)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt 5.15.2 MSVC x64
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "5.15.2"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_msvc2019_64"
+          cache: "true"
+
+      - name: Resolve build version
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "${{ inputs.version }}"
+          if (-not $v -and "${{ github.ref_type }}" -eq "tag") {
+            $v = "${{ github.ref_name }}".TrimStart("v")
+          }
+          if ($v) {
+            "build_args=--version $v" >> $env:GITHUB_OUTPUT
+          } else {
+            "build_args=" >> $env:GITHUB_OUTPUT
+          }
+
+      - name: Build and verify Windows x64 binaries & release zip
+        shell: cmd
+        run: |
+          python scripts\build_windows_release.py ${{ steps.ver.outputs.build_args }}
+
+      - name: Run Windows build & packaging unit tests
+        shell: cmd
+        run: |
+          python -m unittest discover -s tests -p "test_win*.py" -v
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ColorPageLocalization-Windows-x64
+          path: |
+            release/*-Windows-x64.zip
+            release/*-Windows-x64.zip.sha256
+            release/*/Windows-x64/manifest.json
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*-Windows-x64.zip
+            release/*-Windows-x64.zip.sha256
+            release/*/Windows-x64/manifest.json
+          generate_release_notes: true

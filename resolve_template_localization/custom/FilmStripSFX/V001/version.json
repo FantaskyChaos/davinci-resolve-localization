@@ -1,0 +1,25 @@
+{
+  "iteration": "V001",
+  "version": "1.0.0",
+  "status": "experimental",
+  "basedOn": "Templates汉化版_21.1.1.drfx",
+  "package": "Templates汉化版_21.1.1_定制版.drfx",
+  "setting": "胶片条丨Film Strip.setting",
+  "engine": "Resources/Scripts/FSC_FilmStrip_SoundLink.lua",
+  "audio": [
+    "Resources/Audio/ProjectorReel_Start.wav",
+    "Resources/Audio/ProjectorReel_End.wav"
+  ],
+  "alignment": {
+    "start": "ProjectorReel_Start 首帧 = Film Strip 转场首帧",
+    "end": "Film Strip 转场尾帧 = ProjectorReel_End 尾帧 - 24 帧",
+    "endPriority": "两段使用选择的同一音轨；End 覆盖重叠 Start，截去被覆盖的 Start 尾部",
+    "endRecordFrameFormula": "transitionEndExclusive + 24 - endClipFrames",
+    "trackDefault": 7,
+    "autoTrackOption": "添加到空轨道"
+  },
+  "track": {
+    "default": 7,
+    "autoOption": "添加到空轨道"
+  }
+}
