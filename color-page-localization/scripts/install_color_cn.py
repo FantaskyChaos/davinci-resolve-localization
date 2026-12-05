@@ -408,22 +408,35 @@ def main() -> None:
         if name in ("install", "rollback"):
             p.add_argument("--apply", action="store_true")
     args = parser.parse_args()
-    if args.cmd == "inspect":
-        res = inspect(args.app, backup_root=args.backup_root)
-    elif args.cmd == "install":
-        res = install(
-            args.app,
-            args.apply,
-            backup_root=args.backup_root,
-            allow_non_root=args.allow_non_root_for_test,
+    try:
+        if args.cmd == "inspect":
+            res = inspect(args.app, backup_root=args.backup_root)
+        elif args.cmd == "install":
+            res = install(
+                args.app,
+                args.apply,
+                backup_root=args.backup_root,
+                allow_non_root=args.allow_non_root_for_test,
+            )
+        else:
+            res = rollback_latest(
+                args.app,
+                args.apply,
+                backup_root=args.backup_root,
+                allow_non_root=args.allow_non_root_for_test,
+            )
+    except PermissionError as exc:
+        print(
+            "\n[权限受限] macOS 阻止了当前终端修改「应用程序」中的 DaVinci Resolve.app。\n"
+            "请按以下 3 步放行后重试：\n"
+            "  1. 打开「系统设置」→「隐私与安全性」→「App 管理」\n"
+            "  2. 打开「终端」（Terminal）右侧开关（若列表中没有，点左下角 + 号添加「应用程序/实用工具/终端.app」）\n"
+            "  3. 重新运行安装即可。\n"
+            "注：若您的 DaVinci Resolve 来自 Mac App Store，受商店沙盒保护无法修改，请改用 Blackmagic 官网版本。\n"
+            f"详细错误：{exc}",
+            file=sys.stderr,
         )
-    else:
-        res = rollback_latest(
-            args.app,
-            args.apply,
-            backup_root=args.backup_root,
-            allow_non_root=args.allow_non_root_for_test,
-        )
+        sys.exit(2)
     print(json.dumps(res, ensure_ascii=False, indent=2))
     if args.cmd in ("install", "rollback") and getattr(args, "apply", False):
         if res.get("state") not in ("installed", "updated", "rolled_back"):

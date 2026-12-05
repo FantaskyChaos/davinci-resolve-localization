@@ -10,7 +10,7 @@
 #include <QtCore/QString>
 #include <QtCore/QThread>
 #include <QtCore/QTranslator>
-#include <QtWidgets/qabstractbutton.h>
+#include <QtGui/qpainter.h>
 #include <QtWidgets/qaction.h>
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qlabel.h>
@@ -211,24 +211,6 @@ static QString lookupHdrZoneTranslation(const QString &text) {
     return {};
 }
 
-static void retranslateHdrWidget(QWidget *root) {
-    if (!root) return;
-    for (QLabel *lbl : root->findChildren<QLabel *>()) {
-        const QString zh = lookupHdrZoneTranslation(lbl->text());
-        if (!zh.isEmpty()) lbl->setText(zh);
-    }
-    for (QAbstractButton *btn : root->findChildren<QAbstractButton *>()) {
-        const QString zh = lookupHdrZoneTranslation(btn->text());
-        if (!zh.isEmpty()) btn->setText(zh);
-    }
-}
-
-static bool isHdrGradeWidget(const QObject *obj) {
-    if (!obj) return false;
-    const char *cls = obj->metaObject()->className();
-    return cls && std::strncmp(cls, "UiPrimaryHDRGrade", 17) == 0;
-}
-
 static bool isHdrGradeAncestor(const QObject *obj) {
     for (const QObject *cur = obj; cur; cur = cur->parent()) {
         if (std::strncmp(cur->metaObject()->className(), "UiPrimaryHDRGrade", 17) == 0) {
@@ -250,21 +232,19 @@ protected:
                 if (isZhCnActive() && isColorMenu(menu)) {
                     retranslateMenu(menu);
                 }
-            } else if (isHdrGradeWidget(watched)) {
-                if (auto *w = qobject_cast<QWidget *>(watched)) {
-                    if (isZhCnActive()) retranslateHdrWidget(w);
-                }
             }
-        } else if (et == QEvent::Paint || et == QEvent::LayoutRequest) {
+        } else if (et == QEvent::Paint) {
+            // Paint-only translation for HDR zone QLabels: never call setText(),
+            // so Resolve still reads the original English p_ZoneName internally.
             if (auto *lbl = qobject_cast<QLabel *>(watched)) {
                 const QString zh = lookupHdrZoneTranslation(lbl->text());
                 if (!zh.isEmpty() && isHdrGradeAncestor(lbl) && isZhCnActive()) {
-                    lbl->setText(zh);
-                }
-            } else if (auto *btn = qobject_cast<QAbstractButton *>(watched)) {
-                const QString zh = lookupHdrZoneTranslation(btn->text());
-                if (!zh.isEmpty() && isHdrGradeAncestor(btn) && isZhCnActive()) {
-                    btn->setText(zh);
+                    QPainter painter(lbl);
+                    painter.setFont(lbl->font());
+                    const QPalette::ColorGroup cg = lbl->isEnabled() ? QPalette::Active : QPalette::Disabled;
+                    painter.setPen(lbl->palette().color(cg, lbl->foregroundRole()));
+                    painter.drawText(lbl->contentsRect(), static_cast<int>(lbl->alignment()), zh);
+                    return true;
                 }
             }
         }

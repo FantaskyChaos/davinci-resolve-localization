@@ -1,0 +1,62 @@
+name: Build Windows ColorPageLocalization
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - "color-page-localization/src/**"
+      - "color-page-localization/scripts/build_windows_release.py"
+      - "color-page-localization/scripts/install_color_cn_win.ps1"
+      - "color-page-localization/tests/test_windows_color_release.py"
+      - ".github/workflows/build-windows.yml"
+  release:
+    types: [published]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt 5.15.2 MSVC x64
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "5.15.2"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_msvc2019_64"
+
+      - name: Build and verify Windows release ZIP
+        run: |
+          python color-page-localization/scripts/build_windows_release.py
+
+      - name: Run Windows unit tests
+        working-directory: color-page-localization
+        run: |
+          python -m unittest discover -s tests -p "test_windows_*.py" -v
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ColorPageLocalization-Windows-x64
+          path: |
+            color-page-localization/release/DaVinci-Resolve-ColorPage-Localization-v*-Windows-x64.zip
+            color-page-localization/release/DaVinci-Resolve-ColorPage-Localization-v*-Windows-x64.zip.sha256
+          if-no-files-found: error

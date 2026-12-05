@@ -53,23 +53,27 @@ function Invoke-SelfElevate {
         return $false
     }
     Write-Host "需要管理员权限写入 DaVinci Resolve 安装目录，正在请求 UAC 提权..." -ForegroundColor Yellow
-    $argList = @(
+    $scriptAbsPath = $MyInvocation.MyCommand.Path
+    if (-not $scriptAbsPath) {
+        $scriptAbsPath = Join-Path $ScriptDir "install_color_cn_win.ps1"
+    }
+    $argParts = @(
         "-NoLogo",
         "-NoProfile",
         "-ExecutionPolicy", "Bypass",
-        "-File", ".\scripts\install_color_cn_win.ps1",
+        "-File", "`"$($scriptAbsPath.Replace('"', '\"'))`"",
         "-Action", $Action,
         "-Elevated"
     )
     if ($ResolveDir) {
-        $escapedResolveDir = $ResolveDir.Replace('"', '\"')
-        $argList += @("-ResolveDir", "`"$escapedResolveDir`"")
+        $argParts += @("-ResolveDir", "`"$($ResolveDir.Replace('"', '\"'))`"")
     }
     if ($NoPause) {
-        $argList += "-NoPause"
+        $argParts += "-NoPause"
     }
+    $argString = $argParts -join " "
     try {
-        $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -WorkingDirectory $RootDir -Verb RunAs -Wait -PassThru
+        $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argString -WorkingDirectory $RootDir -Verb RunAs -Wait -PassThru
         if ($proc.ExitCode -ne 0) {
             Write-Host ""
             Write-Host "管理员窗口执行未完成（退出码: $($proc.ExitCode)）。" -ForegroundColor Red
@@ -152,12 +156,64 @@ function Test-HasMarkers {
 
 function Test-IsOurVersionProxy {
     param([string]$DllPath)
-    return Test-HasMarkers -DllPath $DllPath -ExportMarker $ProxyExportMarker -AsciiMarker $ProxyMarkerAscii
+    if (Test-HasMarkers -DllPath $DllPath -ExportMarker $ProxyExportMarker -AsciiMarker $ProxyMarkerAscii) {
+        return $true
+    }
+    if (-not (Test-Path $DllPath)) {
+        return $false
+    }
+    # Legacy v1.0 proxy DLLs lack the v1 marker but reference ColorPageLocalizer.dll in UTF-16LE / ASCII.
+    $bytes = [System.IO.File]::ReadAllBytes($DllPath)
+    $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+    $utf16 = [System.Text.Encoding]::Unicode.GetString($bytes)
+    if ($ascii.Contains("ColorPageLocalizer.dll") -or $utf16.Contains("ColorPageLocalizer.dll") -or
+        $ascii.Contains("ColorPageLocalizerInit")) {
+        return $true
+    }
+    $legacyManifest = Join-Path (Split-Path -Parent $DllPath) "ColorPageCN-install.json"
+    return (Test-Path $legacyManifest)
 }
 
 function Test-IsOurLocalizerDll {
     param([string]$DllPath)
-    return Test-HasMarkers -DllPath $DllPath -ExportMarker $LocalizerExportMarker -AsciiMarker $LocalizerMarkerAscii
+    if (Test-HasMarkers -DllPath $DllPath -ExportMarker $LocalizerExportMarker -AsciiMarker $LocalizerMarkerAscii) {
+        return $true
+    }
+    if (-not (Test-Path $DllPath)) {
+        return $false
+    }
+    # Legacy v1.0 localizer DLLs lack the v1 marker but contain these internal symbols/strings.
+    $bytes = [System.IO.File]::ReadAllBytes($DllPath)
+    $ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
+    return $ascii.Contains("UiColorCanvasView") -or
+           $ascii.Contains("ColorContextFallbackTranslator") -or
+           $ascii.Contains("color-page-localizer-status.txt") -or
+           $ascii.Contains("ColorPageLocalizerInit")
+}
+
+function Remove-PatchFileForce {
+    param([string]$Path)
+    if (Test-Path $Path) {
+        try {
+            $item = Get-Item -LiteralPath $Path -Force
+            if ($item.Attributes -band [IO.FileAttributes]::ReadOnly) {
+                $item.Attributes = $item.Attributes -band (-bnot [IO.FileAttributes]::ReadOnly)
+            }
+        } catch {
+            # Best-effort attribute cleanup
+        }
+        Remove-Item -LiteralPath $Path -Force
+    }
+}
+
+function Remove-LegacyArtifacts {
+    param([string]$TargetDir)
+    foreach ($name in @("ColorPageCN-install.json", ".ColorPageLocalizer.dll.staging", ".version.dll.staging")) {
+        $p = Join-Path $TargetDir $name
+        if (Test-Path $p) {
+            Remove-PatchFileForce -Path $p
+        }
+    }
 }
 
 function Get-ResolveEnvironmentInfo {
@@ -245,6 +301,14 @@ try {
             exit 0
         }
 
+        if (-not (Test-IsAdmin)) {
+            throw "当前进程仍未获得管理员权限，请右键脚本选择“以管理员身份运行”。"
+        }
+
+        Remove-LegacyArtifacts -TargetDir $targetDir
+        if (Test-Path $info.TargetLocal) { Remove-PatchFileForce -Path $info.TargetLocal }
+        if (Test-Path $info.TargetProxy) { Remove-PatchFileForce -Path $info.TargetProxy }
+
         Copy-Item -Path $SrcLocalizerDll -Destination $info.TargetLocal -Force
         Copy-Item -Path $SrcProxyDll -Destination $info.TargetProxy -Force
 
@@ -263,13 +327,17 @@ try {
 
         Test-ResolveRunning
 
+        if (-not (Test-IsAdmin)) {
+            throw "当前进程仍未获得管理员权限，请右键脚本选择“以管理员身份运行”。"
+        }
+
         $removedAny = $false
         if (Test-Path $info.TargetProxy) {
             if (Test-IsOurVersionProxy $info.TargetProxy) {
                 if ($DryRun) {
                     Write-Host "[DryRun] 将移除本补丁 version.dll" -ForegroundColor Yellow
                 } else {
-                    Remove-Item -Path $info.TargetProxy -Force
+                    Remove-PatchFileForce -Path $info.TargetProxy
                 }
                 $removedAny = $true
             } else {
@@ -282,12 +350,16 @@ try {
                 if ($DryRun) {
                     Write-Host "[DryRun] 将移除本补丁 ColorPageLocalizer.dll" -ForegroundColor Yellow
                 } else {
-                    Remove-Item -Path $info.TargetLocal -Force
+                    Remove-PatchFileForce -Path $info.TargetLocal
                 }
                 $removedAny = $true
             } else {
                 Write-Host "提示: 检测到非本补丁的 ColorPageLocalizer.dll，已跳过保留，未删除。" -ForegroundColor Yellow
             }
+        }
+
+        if (-not $DryRun) {
+            Remove-LegacyArtifacts -TargetDir $targetDir
         }
 
         if ($removedAny) {

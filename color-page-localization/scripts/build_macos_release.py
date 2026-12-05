@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-RELEASE_VERSION = "1.0.2"
+RELEASE_VERSION = "1.0.4"
 MIN_MACOS = "11.0"
 
 BASE = Path(__file__).resolve().parents[1]
@@ -444,6 +444,7 @@ def write_manifest(
         "dmg_sha256": dmg_info["dmg_sha256"],
         "payload_sha256": sha256_file(release_macos / "payload/ColorPageLocalizer.dylib"),
         "changelog": [
+            "v1.0.4: Paint-only HDR zone label localization via QPainter without mutating widget text(), fixing HDR zone splitting, saturation reset, and color shift",
             "v1.0.2: Added `from __future__ import annotations` for Apple built-in /usr/bin/python3 (Python 3.9.6) compatibility in both GUI and .command scripts, plus verified legacy backup rollback",
             "v1.0.1: Lowered macOS deployment target from 26.0/26.5 to 11.0 (Universal x86_64 + arm64)",
             "v1.0.1: Replaced full-app ditto/os.rename with atomic single-dylib libBMDDavUI patching",

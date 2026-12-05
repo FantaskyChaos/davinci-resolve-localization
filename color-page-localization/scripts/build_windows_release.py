@@ -13,7 +13,7 @@ import subprocess
 import zipfile
 from pathlib import Path
 
-RELEASE_VERSION = "1.0.3"
+RELEASE_VERSION = "1.0.4"
 TARGET_QT_VERSION = "5.15.2"
 
 BASE = Path(__file__).resolve().parents[1]
@@ -190,10 +190,26 @@ def write_crlf(path: Path, text: str, bom: bool = False) -> None:
 
 
 def render_bat_launcher(action: str) -> str:
+    elevate_block = ""
+    if action in ("install", "uninstall"):
+        elevate_block = (
+            "net session >nul 2>&1\n"
+            "if errorlevel 1 (\n"
+            "    echo Requesting administrator privileges via UAC...\n"
+            "    powershell.exe -NoLogo -NoProfile -Command \"Start-Process -FilePath '%~f0' -Verb RunAs\"\n"
+            "    if errorlevel 1 (\n"
+            "        echo [ERROR] Failed to elevate. Please right-click and choose Run as administrator.\n"
+            "        pause\n"
+            "        exit /b 1\n"
+            "    )\n"
+            "    exit /b 0\n"
+            ")\n"
+        )
     return (
         "@echo off\n"
         "setlocal\n"
         "chcp 65001 >nul 2>&1\n"
+        f"{elevate_block}"
         "pushd \"%~dp0\" >nul 2>&1\n"
         "if errorlevel 1 (\n"
         "    echo [ERROR] Failed to switch to script directory. Please extract the full ZIP archive first.\n"

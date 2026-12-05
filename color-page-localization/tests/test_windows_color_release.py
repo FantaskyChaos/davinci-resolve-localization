@@ -56,11 +56,18 @@ class WindowsColorReleaseTests(unittest.TestCase):
         self.assertIn("WH_GETMESSAGE", localizer_cpp)
         self.assertIn("app->thread() == QThread::currentThread()", localizer_cpp)
         self.assertIn("GetTempPathW", localizer_cpp)
+        # Never mutate HDR zone widget text(), which breaks HDR zone splitting/saturation/color.
+        self.assertNotIn("retranslateHdrWidget", localizer_cpp)
+        self.assertNotIn("QAbstractButton", localizer_cpp)
+        self.assertIn("QPainter", localizer_cpp)
 
         ps1_text = (BASE / "scripts/install_color_cn_win.ps1").read_text(encoding="utf-8")
         self.assertIn("Test-IsOurLocalizerDll", ps1_text)
+        self.assertIn("Remove-LegacyArtifacts", ps1_text)
+        self.assertIn("System.Text.Encoding]::Unicode", ps1_text)
+        self.assertIn("ColorPageCN-install.json", ps1_text)
         self.assertIn("-WorkingDirectory $RootDir", ps1_text)
-        self.assertIn(".\\scripts\\install_color_cn_win.ps1", ps1_text)
+        self.assertIn("install_color_cn_win.ps1", ps1_text)
         self.assertGreaterEqual(ps1_text.count("Test-IsOurLocalizerDll"), 4)
 
     def test_package_only_layout_encoding_and_zip_verification(self):
