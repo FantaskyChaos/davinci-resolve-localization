@@ -81,7 +81,7 @@ function Invoke-SelfElevate {
         }
         exit $proc.ExitCode
     } catch {
-        Write-Host "错误: 未能获取管理员权限（$($_.Exception.Message)），请右键脚本选择“以管理员身份运行”。" -ForegroundColor Red
+        Write-Host "错误: 未能获取管理员权限（$($_.Exception.Message)），请右键脚本选择[以管理员身份运行]。" -ForegroundColor Red
         Wait-IfInteractive
         exit 1
     }
@@ -302,7 +302,7 @@ try {
         }
 
         if (-not (Test-IsAdmin)) {
-            throw "当前进程仍未获得管理员权限，请右键脚本选择“以管理员身份运行”。"
+            throw "当前进程仍未获得管理员权限，请右键脚本选择[以管理员身份运行]。"
         }
 
         Remove-LegacyArtifacts -TargetDir $targetDir
@@ -328,7 +328,7 @@ try {
         Test-ResolveRunning
 
         if (-not (Test-IsAdmin)) {
-            throw "当前进程仍未获得管理员权限，请右键脚本选择“以管理员身份运行”。"
+            throw "当前进程仍未获得管理员权限，请右键脚本选择[以管理员身份运行]。"
         }
 
         $removedAny = $false
