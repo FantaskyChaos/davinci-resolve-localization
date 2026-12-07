@@ -9,8 +9,12 @@
 namespace fsc_panel_heading {
 static QJsonObject names;
 static bool auditEnabled() {
+#ifdef _WIN32
+    return false;
+#else
     const char *flag = std::getenv("FAIRLIGHT_LOCALIZER_AUDIT");
     return flag && flag[0] == '1' && flag[1] == '\0';
+#endif
 }
 
 static void load() {
@@ -34,6 +38,7 @@ static void apply(QWidget *widget) {
     widget->setProperty("text", target);
     widget->setToolTip(target);
     widget->update();
+#ifndef _WIN32
     if (!auditEnabled()) return;
     QFile file("/tmp/fairlight-panel-heading-audit.json");
     if (file.open(QIODevice::WriteOnly)) {
@@ -42,6 +47,7 @@ static void apply(QWidget *widget) {
                               {"applied", widget->property("text").toString() == target}};
         file.write(QJsonDocument(row).toJson());
     }
+#endif
 }
 
 class HeadingEventFilter : public QObject {

@@ -1,4 +1,4 @@
-name: Build Windows ColorPageLocalization
+name: Build Windows Localization (Color & Fairlight)
 
 on:
   workflow_dispatch:
@@ -10,12 +10,16 @@ on:
       - "color-page-localization/scripts/build_windows_release.py"
       - "color-page-localization/scripts/install_color_cn_win.ps1"
       - "color-page-localization/tests/test_windows_color_release.py"
+      - "fairlight-page-localization/src/**"
+      - "fairlight-page-localization/scripts/build_windows_release.py"
+      - "fairlight-page-localization/scripts/install_fairlight_cn_win.ps1"
+      - "fairlight-page-localization/tests/test_windows_fairlight_release.py"
       - ".github/workflows/build-windows.yml"
   release:
     types: [published]
 
 jobs:
-  build-windows:
+  build-windows-color:
     runs-on: windows-latest
     defaults:
       run:
@@ -43,20 +47,66 @@ jobs:
           target: "desktop"
           arch: "win64_msvc2019_64"
 
-      - name: Build and verify Windows release ZIP
+      - name: Build and verify Windows Color release ZIP
         run: |
           python color-page-localization/scripts/build_windows_release.py
 
-      - name: Run Windows unit tests
+      - name: Run Windows Color unit tests
         working-directory: color-page-localization
         run: |
           python -m unittest discover -s tests -p "test_windows_*.py" -v
 
-      - name: Upload Windows release artifact
+      - name: Upload Windows Color release artifact
         uses: actions/upload-artifact@v4
         with:
           name: ColorPageLocalization-Windows-x64
           path: |
             color-page-localization/release/DaVinci-Resolve-ColorPage-Localization-v*-Windows-x64.zip
             color-page-localization/release/DaVinci-Resolve-ColorPage-Localization-v*-Windows-x64.zip.sha256
+          if-no-files-found: error
+
+  build-windows-fairlight:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt 5.15.2 MSVC x64
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "5.15.2"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_msvc2019_64"
+
+      - name: Build and verify Windows Fairlight release ZIP
+        run: |
+          python -B fairlight-page-localization/scripts/build_windows_release.py
+
+      - name: Run Windows Fairlight unit tests
+        working-directory: fairlight-page-localization
+        run: |
+          python -B -m unittest discover -s tests -p "test_windows_*.py" -v
+
+      - name: Upload Windows Fairlight release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FairlightLocalization-Windows-x64
+          path: |
+            fairlight-page-localization/release/DaVinci-Resolve-Fairlight-Localization-v*-Windows-x64.zip
+            fairlight-page-localization/release/DaVinci-Resolve-Fairlight-Localization-v*-Windows-x64.zip.sha256
           if-no-files-found: error

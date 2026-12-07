@@ -11,9 +11,19 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QObject>
 #include <QtCore/QVariant>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <dlfcn.h>
+#endif
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -29,16 +39,26 @@ static bool applying = false;
 static std::unordered_map<std::string, std::string> lastAuditSignatures;
 
 static bool auditEnabled() {
+#ifdef _WIN32
+    return false;
+#else
     const char *flag = std::getenv("FAIRLIGHT_LOCALIZER_AUDIT");
     return flag && flag[0] == '1' && flag[1] == '\0';
+#endif
 }
 
 static bool rd(uintptr_t address, void *out, size_t size) {
+    if (address <= 4096) return false;
+#ifdef _WIN32
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), out, size, &got) != FALSE &&
+           got == size;
+#else
     mach_vm_size_t got = 0;
-    return address > 4096 &&
-           mach_vm_read_overwrite(mach_task_self(), address, size,
+    return mach_vm_read_overwrite(mach_task_self(), address, size,
                                   reinterpret_cast<mach_vm_address_t>(out), &got) == KERN_SUCCESS &&
            got == size;
+#endif
 }
 
 static uintptr_t word(uintptr_t address) {
@@ -51,6 +71,89 @@ static QString hx(uintptr_t value) {
     return "0x" + QString::number(value, 16);
 }
 
+#ifdef _WIN32
+struct MsvcCol64 {
+    uint32_t signature;
+    uint32_t offset;
+    uint32_t cdOffset;
+    int32_t pTypeDescriptor;
+    int32_t pClassDescriptor;
+    int32_t pSelf;
+};
+
+static QString normalizeMsvcRtti(const char *raw) {
+    if (!raw || raw[0] != '.' || raw[1] != '?' || raw[2] != 'A') return {};
+    if (raw[3] != 'V' && raw[3] != 'U') return {};
+    const char *p = raw + 4;
+    const char *end = std::strstr(p, "@@");
+    if (!end || end == p) return {};
+    std::string body(p, static_cast<size_t>(end - p));
+    const size_t at = body.find('@');
+    if (at == std::string::npos) {
+        return QString::number(body.size()) + QString::fromLatin1(body.data(), static_cast<int>(body.size()));
+    }
+    const std::string name = body.substr(0, at);
+    const std::string ns = body.substr(at + 1);
+    if (ns.find('@') != std::string::npos || name.empty() || ns.empty()) {
+        return QString::fromLatin1(raw);
+    }
+    return QStringLiteral("N") + QString::number(ns.size()) +
+           QString::fromLatin1(ns.data(), static_cast<int>(ns.size())) +
+           QString::number(name.size()) +
+           QString::fromLatin1(name.data(), static_cast<int>(name.size())) + QStringLiteral("E");
+}
+
+static bool msvcRttiInfo(uintptr_t address, QString &typeOut, uint32_t *offsetOut = nullptr) {
+    const uintptr_t vt = word(address);
+    if (vt <= 0x10000) return false;
+    const uintptr_t colPtr = word(vt - 8);
+    if (colPtr <= 0x10000) return false;
+    MsvcCol64 col{};
+    if (!rd(colPtr, &col, sizeof(col))) return false;
+    if (col.signature != 1 || col.pSelf <= 0 || col.pTypeDescriptor <= 0) return false;
+    const uintptr_t imageBase = colPtr - static_cast<uint32_t>(col.pSelf);
+    const uintptr_t td = imageBase + static_cast<uint32_t>(col.pTypeDescriptor);
+    char buf[180]{};
+    if (!rd(td + 16, buf, sizeof(buf) - 1)) return false;
+    const QString norm = normalizeMsvcRtti(buf);
+    if (norm.isEmpty()) return false;
+    typeOut = norm;
+    if (offsetOut) *offsetOut = col.offset;
+    return true;
+}
+
+static QString rttiType(uintptr_t address) {
+    QString out;
+    msvcRttiInfo(address, out);
+    return out;
+}
+
+static const char *winModuleSuffix(const char *macSuffix) {
+    if (std::strcmp(macSuffix, "/libFairlightPage.dylib") == 0) return "\\FairlightPage.dll";
+    if (std::strcmp(macSuffix, "/libBMDAudioPlugins.dylib") == 0) return "\\BMDAudioPlugins.dll";
+    return macSuffix;
+}
+
+static bool imageInfo(uintptr_t address, const char *suffix, uintptr_t *baseOut = nullptr) {
+    const uintptr_t vt = word(address);
+    if (vt <= 0x10000) return false;
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(vt), &mod) || !mod) {
+        return false;
+    }
+    char path[MAX_PATH]{};
+    const DWORD len = GetModuleFileNameA(mod, path, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return false;
+    if (!QString::fromLocal8Bit(path, static_cast<int>(len))
+             .endsWith(QString::fromLatin1(winModuleSuffix(suffix)), Qt::CaseInsensitive)) {
+        return false;
+    }
+    if (baseOut) *baseOut = reinterpret_cast<uintptr_t>(mod);
+    return true;
+}
+#else
 static QString rttiType(uintptr_t address) {
     const uintptr_t vt = word(address);
     if (vt <= 4096) return {};
@@ -70,6 +173,7 @@ static bool imageInfo(uintptr_t address, const char *suffix, uintptr_t *baseOut 
     if (baseOut) *baseOut = reinterpret_cast<uintptr_t>(info.dli_fbase);
     return true;
 }
+#endif
 
 static bool stringAt(uintptr_t address, QString &out) {
     const uintptr_t data = word(address);
@@ -144,6 +248,22 @@ struct UIButton {
 static void walkContainerTree(uintptr_t node, std::set<uintptr_t> &seen, std::vector<UIButton> &out,
                               int depth = 0) {
     if (!node || depth > 18 || seen.count(node) || seen.size() > 800) return;
+#ifdef _WIN32
+    uint8_t isNil = 1;
+    if (!rd(node + 0x19, &isNil, 1) || isNil != 0) return;
+    seen.insert(node);
+    const uintptr_t p = word(node + 0x20);
+    if (p > 0x10000 && imageInfo(p, "/libFairlightPage.dylib")) {
+        QString t;
+        uint32_t subOff = 0;
+        if (msvcRttiInfo(p, t, &subOff) &&
+            (t == "19UiGraphicButtonItem" || t == "10UiDialItem") && subOff == 16) {
+            out.push_back({p, word(node + 0x48), node});
+        }
+    }
+    walkContainerTree(word(node), seen, out, depth + 1);
+    walkContainerTree(word(node + 0x10), seen, out, depth + 1);
+#else
     seen.insert(node);
     const uintptr_t p = word(node + 0x38);
     if (p > 4096 && imageInfo(p, "/libFairlightPage.dylib")) {
@@ -155,9 +275,10 @@ static void walkContainerTree(uintptr_t node, std::set<uintptr_t> &seen, std::ve
     }
     walkContainerTree(word(node), seen, out, depth + 1);
     walkContainerTree(word(node + 8), seen, out, depth + 1);
+#endif
 }
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) || (defined(_WIN32) && defined(_M_X64))
 struct ArchProfile {
     const char *version;
     uintptr_t containerVt;
@@ -168,8 +289,12 @@ struct ArchProfile {
 };
 
 static constexpr ArchProfile kProfiles[] = {
+#if defined(_WIN32) && defined(_M_X64)
+    {"21.2.0-win64", 0x12b57f0, 0x12add18, 0x16d520, 0x12ae920, 0x171a20},
+#else
     {"21.2.0", 0x1b6fd58, 0x1b696b0, 0x144ae0, 0x1b69908, 0x1480b0},
     {"21.2.1", 0x1b73d58, 0x1b6d6b0, 0x144d50, 0x1b6d908, 0x148320},
+#endif
 };
 
 static const ArchProfile *matchProfile(uintptr_t fairlightBase, uintptr_t container) {
@@ -192,27 +317,47 @@ static bool setLabelForProfile(uintptr_t item, const QString &target, const Arch
     if (!imageInfo(item, "/libFairlightPage.dylib", &base) || !base) return false;
     if (t == "10UiDialItem") {
         if (word(item) != base + profile.dialVt) return false;
+#if defined(_WIN32) && defined(_M_X64)
+        uint8_t code[8]{};
+        static constexpr uint8_t kExpected[8] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74};
+        if (!rd(base + profile.dialSetLabel, code, sizeof(code)) ||
+            std::memcmp(code, kExpected, sizeof(kExpected)) != 0) {
+            return false;
+        }
+#else
         uint32_t code[2]{};
         if (!rd(base + profile.dialSetLabel, code, 8) || code[0] != 0xa9bc5ff8 || code[1] != 0xa90157f6) {
             return false;
         }
+#endif
         QString lo, hi, unit;
         if (!stringAt(item + 0x1b8, lo) || !stringAt(item + 0x1c0, hi) || !stringAt(item + 0x1c8, unit)) {
             return false;
         }
         using Fn = void (*)(void *, const QString &, const QString &, const QString &, const QString &, const void *);
         reinterpret_cast<Fn>(base + profile.dialSetLabel)(reinterpret_cast<void *>(item - 16), target, lo, hi, unit,
-                                                           reinterpret_cast<const void *>(item + 0x1e0));
+                                                          reinterpret_cast<const void *>(item + 0x1e0));
         return true;
     }
     if (t == "19UiGraphicButtonItem") {
         if (word(item) != base + profile.buttonVt) return false;
+#if defined(_WIN32) && defined(_M_X64)
+        uint8_t code[8]{};
+        static constexpr uint8_t kExpected[8] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x57, 0x48, 0x83};
+        if (!rd(base + profile.buttonSetLabel, code, sizeof(code)) ||
+            std::memcmp(code, kExpected, sizeof(kExpected)) != 0) {
+            return false;
+        }
+        int align = 0;
+        if (!rd(item + 0x80, &align, sizeof(align))) return false;
+#else
         uint32_t code[2]{};
         if (!rd(base + profile.buttonSetLabel, code, 8) || code[0] != 0xa9be4ff4 || code[1] != 0xa9017bfd) {
             return false;
         }
         int align = 0;
         if (!rd(item + 0x78, &align, sizeof(align))) return false;
+#endif
         using Fn = void (*)(void *, const QString &, int);
         reinterpret_cast<Fn>(base + profile.buttonSetLabel)(reinterpret_cast<void *>(item - 16), target, align);
         return true;
@@ -281,7 +426,7 @@ static void applyStaticText(uintptr_t tree, const QString &path, const QJsonObje
     }
 }
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) || (defined(_WIN32) && defined(_M_X64))
 static void invalidateContainer(QWidget *viewWidget, uintptr_t container, bool staticChanged,
                                 const ArchProfile &profile) {
     uintptr_t base = 0;
@@ -291,16 +436,25 @@ static void invalidateContainer(QWidget *viewWidget, uintptr_t container, bool s
         viewWidget->update();
         return;
     }
+#if defined(_WIN32) && defined(_M_X64)
+    HMODULE davUi = GetModuleHandleA("BMDDavUI.dll");
+    void *updateSym = davUi ? reinterpret_cast<void *>(GetProcAddress(
+                                  davUi, "?update@UiGraphicsViewItemBase@BmdDavUI@@UEAAXXZ"))
+                            : nullptr;
+    constexpr uintptr_t kScaleOff = 0x1c8;
+#else
     void *updateSym = dlsym(RTLD_DEFAULT, "_ZN8BmdDavUI22UiGraphicsViewItemBase6updateEv");
+    constexpr uintptr_t kScaleOff = 0x1d8;
+#endif
     if (updateSym) {
         using UpdateFn = void (*)(void *);
         reinterpret_cast<UpdateFn>(updateSym)(reinterpret_cast<void *>(container + 16));
     }
     if (staticChanged) {
         double scale = 0.0;
-        if (rd(container + 0x1d8, &scale, sizeof(scale)) && scale >= 0.5 && scale <= 8.0) {
+        if (rd(container + kScaleOff, &scale, sizeof(scale)) && scale >= 0.5 && scale <= 8.0) {
             double stale = 0.0;
-            std::memcpy(reinterpret_cast<void *>(container + 0x1d8), &stale, sizeof(stale));
+            std::memcpy(reinterpret_cast<void *>(container + kScaleOff), &stale, sizeof(stale));
         }
     }
     viewWidget->update();
@@ -404,23 +558,35 @@ static void scan() {
         }
 
         QString pluginRtti;
-#if defined(__aarch64__)
+#if defined(__aarch64__) || (defined(_WIN32) && defined(_M_X64))
+#if defined(_WIN32) && defined(_M_X64)
+        const uintptr_t container = word(viewAddr + 0xd0);
+        const ArchProfile *profile = matchProfile(fairlightBase, container);
+        const uintptr_t plugin = profile ? word(container + 0xe0) : 0;
+        const uintptr_t tree = profile ? word(container + 0xe8) : 0;
+        const uintptr_t mapHead = profile ? word(container + 0x108) : 0;
+        const uintptr_t treeRoot = mapHead > 0x10000 ? word(mapHead + 0x08) : 0;
+        constexpr int kSwitchTextOff = 0x70;
+#else
         const uintptr_t container = word(viewAddr + 0xe8);
         const uintptr_t plugin = word(viewAddr + 0x108);
         const ArchProfile *profile = matchProfile(fairlightBase, container);
+        const uintptr_t tree = plugin + 0x3a8;
+        const uintptr_t treeRoot = profile ? word(container + 0x100) : 0;
+        constexpr int kSwitchTextOff = 0x68;
+#endif
         if (profile && plugin > 4096 && imageInfo(plugin, "/libBMDAudioPlugins.dylib")) {
             pluginRtti = rttiType(plugin);
             const QJsonObject mapping = uiMaps.value(pluginRtti).toObject();
-            const uintptr_t tree = plugin + 0x3a8;
 
-            if (!mapping.isEmpty() && imageInfo(tree, "/libBMDAudioPlugins.dylib") &&
+            if (!mapping.isEmpty() && tree > 4096 && imageInfo(tree, "/libBMDAudioPlugins.dylib") &&
                 rttiType(tree) == "N3bmd20PluginUIResourceTreeE") {
                 std::set<uintptr_t> seen;
                 std::vector<Resource> resources;
                 walkResourceTree(tree, "root", seen, resources);
                 seen.clear();
                 std::vector<UIButton> buttons;
-                walkContainerTree(word(container + 0x100), seen, buttons);
+                walkContainerTree(treeRoot, seen, buttons);
 
                 for (const auto &r : resources) {
                     const bool knob = (r.type == "N3bmd20PluginUIKnobResourceE");
@@ -436,7 +602,7 @@ static void scan() {
 
                     for (const auto &b : buttons) {
                         if (b.binding != bind) continue;
-                        const int textOff = knob ? 0x1d0 : 0x68;
+                        const int textOff = knob ? 0x1d0 : kSwitchTextOff;
                         QString source, label;
                         if (!stringAt(r.p + 0x18, source) || !stringAt(b.item + textOff, label) ||
                             source != label || m.value("source").toString() != source) {
@@ -490,12 +656,14 @@ static void scan() {
         }
     }
 
+#ifndef _WIN32
     if (auditEnabled() && !auditPlugins.isEmpty()) {
         QFile outFile("/tmp/fairlight-plugin-ui-audit.json");
         if (outFile.open(QIODevice::WriteOnly)) {
             outFile.write(QJsonDocument(auditPlugins).toJson(QJsonDocument::Indented));
         }
     }
+#endif
     applying = false;
 }
 

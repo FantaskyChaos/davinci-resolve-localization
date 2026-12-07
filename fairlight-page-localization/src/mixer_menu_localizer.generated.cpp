@@ -13,10 +13,16 @@ static QJsonObject effects;
 static QJsonObject categories;
 static QJsonObject effectsBySource;
 static QJsonObject categoryTargets;
+#ifndef _WIN32
 static const char *report = "/tmp/fairlight-mixer-menu-audit.json";
+#endif
 static bool auditEnabled() {
+#ifdef _WIN32
+    return false;
+#else
     const char *flag = std::getenv("FAIRLIGHT_LOCALIZER_AUDIT");
     return flag && flag[0] == '1' && flag[1] == '\0';
+#endif
 }
 
 static void load() {
@@ -106,9 +112,13 @@ static QJsonArray apply(QMenu *menu) {
 }
 
 static void writeAudit(const QJsonArray &rows) {
+#ifdef _WIN32
+    (void)rows;
+#else
     if (!auditEnabled() || rows.isEmpty()) return;
     QFile file(QString::fromUtf8(report));
     if (file.open(QIODevice::WriteOnly)) file.write(QJsonDocument(rows).toJson());
+#endif
 }
 
 static void scan() {

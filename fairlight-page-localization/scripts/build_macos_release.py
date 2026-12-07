@@ -22,6 +22,7 @@ SRC_CPP_FILES = [
     BASE / "src/mixer_menu_localizer.generated.cpp",
     BASE / "src/panel_heading_localizer.generated.cpp",
     BASE / "src/mixer_slot_localizer.generated.cpp",
+    BASE / "src/preset_localizer.generated.cpp",
     BASE / "src/plugin_ui_localizer.cpp",
 ]
 SRC_INSTALL_PY = BASE / "scripts/install_fairlight_cn.py"

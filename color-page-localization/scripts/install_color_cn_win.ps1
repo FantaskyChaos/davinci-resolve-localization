@@ -332,8 +332,11 @@ try {
         }
 
         $removedAny = $false
+        $fairlightStillInstalled = Test-Path (Join-Path $targetDir "FairlightCompleteLocalizer.dll")
         if (Test-Path $info.TargetProxy) {
-            if (Test-IsOurVersionProxy $info.TargetProxy) {
+            if ($fairlightStillInstalled) {
+                Write-Host "提示: 检测到音效页面汉化补丁 (FairlightCompleteLocalizer.dll) 仍在，已保留共享代理 version.dll。" -ForegroundColor Cyan
+            } elseif (Test-IsOurVersionProxy $info.TargetProxy) {
                 if ($DryRun) {
                     Write-Host "[DryRun] 将移除本补丁 version.dll" -ForegroundColor Yellow
                 } else {

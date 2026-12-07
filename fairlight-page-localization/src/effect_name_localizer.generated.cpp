@@ -10,15 +10,45 @@
 #include <cstdlib>
 #include <cstring>
 #include <typeinfo>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
+#endif
 
 namespace fsc_effect_names {
 static QJsonObject names;
+#ifndef _WIN32
 static const char *report = "/tmp/fairlight-effect-name-audit.json";
+#endif
 static bool auditEnabled() {
+#ifdef _WIN32
+    return false;
+#else
     const char *flag = std::getenv("FAIRLIGHT_LOCALIZER_AUDIT");
     return flag && flag[0] == '1' && flag[1] == '\0';
+#endif
+}
+
+static bool safeRead(uintptr_t address, void *out, size_t size) {
+    if (address <= 4096) return false;
+#ifdef _WIN32
+    SIZE_T got = 0;
+    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(address), out, size, &got) != FALSE &&
+           got == size;
+#else
+    mach_vm_size_t got = 0;
+    return mach_vm_read_overwrite(mach_task_self(), address, size,
+                                  reinterpret_cast<mach_vm_address_t>(out), &got) == KERN_SUCCESS &&
+           got == size;
+#endif
 }
 
 static QString &field(QObject *object, size_t offset) {
@@ -27,21 +57,23 @@ static QString &field(QObject *object, size_t offset) {
 
 static bool stringAt(uintptr_t address, QString &text) {
     uintptr_t data = 0;
-    mach_vm_size_t got = 0;
-    if (mach_vm_read_overwrite(mach_task_self(), address, sizeof(data),
-                               reinterpret_cast<mach_vm_address_t>(&data), &got) != KERN_SUCCESS ||
-        got != sizeof(data) || data < 4096) return false;
+    if (!safeRead(address, &data, sizeof(data)) || data < 4096) return false;
     struct Header { int refs, size; uint32_t alloc, pad; int64_t offset; } header{};
-    if (mach_vm_read_overwrite(mach_task_self(), data, sizeof(header),
-                               reinterpret_cast<mach_vm_address_t>(&header), &got) != KERN_SUCCESS ||
-        got != sizeof(header) || header.size < 1 || header.size > 160 ||
+    if (!safeRead(data, &header, sizeof(header)) || header.size < 1 || header.size > 160 ||
         header.offset < 24 || header.offset > 256) return false;
     ushort characters[161]{};
-    if (mach_vm_read_overwrite(mach_task_self(), data + header.offset, header.size * 2,
-                               reinterpret_cast<mach_vm_address_t>(characters), &got) != KERN_SUCCESS ||
-        got != static_cast<mach_vm_size_t>(header.size * 2)) return false;
+    if (!safeRead(data + header.offset, characters, static_cast<size_t>(header.size) * 2)) return false;
     text = QString::fromUtf16(characters, header.size);
     return true;
+}
+
+static bool isThumbnailItem(const QGraphicsItem *item) {
+    const char *name = typeid(*item).name();
+#ifdef _WIN32
+    return name && std::strstr(name, "UiBinWidgetThumbnailItem") != nullptr;
+#else
+    return name && std::strcmp(name, "N5UiBin24UiBinWidgetThumbnailItemE") == 0;
+#endif
 }
 
 static void scan() {
@@ -54,14 +86,13 @@ static void scan() {
         auto *view = qobject_cast<QGraphicsView *>(widget);
         if (!view || !view->scene()) continue;
         for (QGraphicsItem *item : view->scene()->items()) {
-            if (!item->isVisible() || item->type() != 65640 ||
-                std::strcmp(typeid(*item).name(), "N5UiBin24UiBinWidgetThumbnailItemE")) continue;
+            if (!item->isVisible() || item->type() != 65640 || !isThumbnailItem(item)) continue;
             void *weak = nullptr;
             QObject *backing = nullptr;
-            std::memcpy(&weak, reinterpret_cast<const char *>(item) + 0x10, sizeof(weak));
-            std::memcpy(&backing, reinterpret_cast<const char *>(item) + 0x18, sizeof(backing));
+            if (!safeRead(reinterpret_cast<uintptr_t>(item) + 0x10, &weak, sizeof(weak)) ||
+                !safeRead(reinterpret_cast<uintptr_t>(item) + 0x18, &backing, sizeof(backing))) continue;
             int strong = 0;
-            if (weak) std::memcpy(&strong, reinterpret_cast<const char *>(weak) + 4, sizeof(strong));
+            if (weak) safeRead(reinterpret_cast<uintptr_t>(weak) + 4, &strong, sizeof(strong));
             if (!weak || !backing || !strong ||
                 std::strcmp(backing->metaObject()->className(), "UiConformFxEffectThumbItemDelegate")) continue;
             auto *parent = backing->parent();
@@ -69,14 +100,52 @@ static void scan() {
                 std::strcmp(parent->parent()->metaObject()->className(), "UiEditAudioFxLibraryWidget")) continue;
 
             QString canonical;
+#ifdef _WIN32
+            static size_t s_canonicalOff = 0x70;
+            static size_t s_displayOff = 0x110;
+            if (!stringAt(reinterpret_cast<uintptr_t>(backing) + s_canonicalOff, canonical) ||
+                !names.contains(canonical)) {
+                canonical.clear();
+                for (size_t off = 0x20; off < 0x200; off += 8) {
+                    QString cand;
+                    if (stringAt(reinterpret_cast<uintptr_t>(backing) + off, cand) &&
+                        cand.startsWith("AUDIO_FX_ID_bmd_") && names.contains(cand)) {
+                        s_canonicalOff = off;
+                        canonical = cand;
+                        break;
+                    }
+                }
+            }
+            if (canonical.isEmpty()) continue;
+#else
             if (!stringAt(reinterpret_cast<uintptr_t>(backing) + 0x70, canonical)) continue;
+#endif
             const QJsonObject mapping = names.value(canonical).toObject();
             if (mapping.isEmpty()) continue;
             const QString source = mapping.value("source").toString();
             const QString target = mapping.value("target").toString();
             QString displayBefore;
+#ifdef _WIN32
+            if (!stringAt(reinterpret_cast<uintptr_t>(backing) + s_displayOff, displayBefore) ||
+                (displayBefore != source && displayBefore != target)) {
+                displayBefore.clear();
+                for (size_t off = 0x20; off < 0x280; off += 8) {
+                    if (off == s_canonicalOff) continue;
+                    QString cand;
+                    if (stringAt(reinterpret_cast<uintptr_t>(backing) + off, cand) &&
+                        (cand == source || cand == target)) {
+                        s_displayOff = off;
+                        displayBefore = cand;
+                        break;
+                    }
+                }
+            }
+            if (displayBefore.isEmpty()) continue;
+            QString &display = field(backing, s_displayOff);
+#else
             if (!stringAt(reinterpret_cast<uintptr_t>(backing) + 0x110, displayBefore)) continue;
             QString &display = field(backing, 0x110);
+#endif
             const bool sourceMatched = displayBefore == source || displayBefore == target;
             bool applied = false;
             if (sourceMatched && !target.isEmpty()) {
@@ -92,10 +161,12 @@ static void scan() {
                                     {"source_matched", sourceMatched}, {"applied", applied}});
         }
     }
+#ifndef _WIN32
     if (auditEnabled() && !rows.isEmpty()) {
         QFile output(QString::fromUtf8(report));
         if (output.open(QIODevice::WriteOnly)) output.write(QJsonDocument(rows).toJson());
     }
+#endif
 }
 }
 

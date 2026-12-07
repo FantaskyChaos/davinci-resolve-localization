@@ -1,4 +1,7 @@
-// Build x64 with /std:c++17 /utf-8 /EHsc /LD and /DEF:src/win_version_proxy.def.
+// Shared version.dll proxy for DaVinci Resolve Windows x64 localizers.
+// Loads sibling ColorPageLocalizer.dll and/or FairlightCompleteLocalizer.dll
+// once Qt5Widgets.dll is present in Resolve.exe.
+// Build x64 with /std:c++17 /utf-8 /EHsc /MT /LD and /DEF:src/win_version_proxy.def.
 // Internal Proxy_* names avoid redefining the SDK's dllimport declarations.
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
@@ -53,17 +56,18 @@ BOOL CALLBACK loadSystemVersion(PINIT_ONCE, PVOID, PVOID *) {
     return TRUE;
 }
 
-DWORD WINAPI loadLocalizer(LPVOID) {
-    Sleep(150);
+void loadSiblingLocalizer(const wchar_t *dirPath, std::size_t dirLen,
+                          const wchar_t *dllName, const char *initSymbol) {
     wchar_t path[32768] = {};
-    const DWORD length = GetModuleFileNameW(g_proxyModule, path, ARRAYSIZE(path));
-    if (length == 0 || length >= ARRAYSIZE(path)) return 0;
-    wchar_t *base = std::wcsrchr(path, L'\\');
-    if (!base) return 0;
-    ++base;
-    constexpr wchar_t name[] = L"ColorPageLocalizer.dll";
-    if (static_cast<std::size_t>(base - path) + ARRAYSIZE(name) > ARRAYSIZE(path)) return 0;
-    CopyMemory(base, name, sizeof(name));
+    const std::size_t nameLen = std::wcslen(dllName);
+    if (dirLen == 0 || dirLen + nameLen + 1 > ARRAYSIZE(path)) return;
+    CopyMemory(path, dirPath, dirLen * sizeof(wchar_t));
+    CopyMemory(path + dirLen, dllName, (nameLen + 1) * sizeof(wchar_t));
+
+    const DWORD attrs = GetFileAttributesW(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return;
+    }
 
     // Suppress loader error dialogs on this worker only; do not alter host policy.
     DWORD previousMode = 0;
@@ -71,15 +75,29 @@ DWORD WINAPI loadLocalizer(LPVOID) {
         GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previousMode);
     HMODULE localizer = LoadLibraryW(path);
     if (modeChanged) SetThreadErrorMode(previousMode, nullptr);
-    if (!localizer) return 0;
+    if (!localizer) return;
+
     using Init = void (__cdecl *)(void);
-    auto init = reinterpret_cast<Init>(GetProcAddress(localizer, "ColorPageLocalizerInit"));
+    auto init = reinterpret_cast<Init>(GetProcAddress(localizer, initSymbol));
     if (init) {
         init();
         // Keep the module loaded: Qt callbacks and installed objects outlive us.
     } else {
         FreeLibrary(localizer);
     }
+}
+
+DWORD WINAPI loadLocalizers(LPVOID) {
+    Sleep(150);
+    wchar_t dirPath[32768] = {};
+    const DWORD length = GetModuleFileNameW(g_proxyModule, dirPath, ARRAYSIZE(dirPath));
+    if (length == 0 || length >= ARRAYSIZE(dirPath)) return 0;
+    wchar_t *slash = std::wcsrchr(dirPath, L'\\');
+    if (!slash) return 0;
+    const std::size_t dirLen = static_cast<std::size_t>((slash + 1) - dirPath);
+
+    loadSiblingLocalizer(dirPath, dirLen, L"ColorPageLocalizer.dll", "ColorPageLocalizerInit");
+    loadSiblingLocalizer(dirPath, dirLen, L"FairlightCompleteLocalizer.dll", "FairlightCompleteLocalizerInit");
     return 0;
 }
 
@@ -96,8 +114,8 @@ BOOL CALLBACK startLocalizer(PINIT_ONCE, PVOID, PVOID *) {
     // avoiding early CRT/system DllMain initialization windows.
     HMODULE pinned = nullptr;
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                           reinterpret_cast<LPCWSTR>(&g_proxyModule), &pinned)) return TRUE;
-    HANDLE worker = CreateThread(nullptr, 0, loadLocalizer, nullptr, 0, nullptr);
+                            reinterpret_cast<LPCWSTR>(&g_proxyModule), &pinned)) return TRUE;
+    HANDLE worker = CreateThread(nullptr, 0, loadLocalizers, nullptr, 0, nullptr);
     if (worker) CloseHandle(worker);
     return TRUE;
 }
