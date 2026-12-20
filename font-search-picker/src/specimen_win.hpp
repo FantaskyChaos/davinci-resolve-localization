@@ -324,4 +324,6 @@ inline WindowsSpecimenResult buildWindowsSpecimen(const QString &source, const Q
                  [&raw](uint cp) { return raw.supportsCharacter(cp); });
 }
 
+} // namespace font_picker
+
 #endif // _WIN32
