@@ -56,6 +56,23 @@ jobs:
         shell: cmd
         run: python -m py_compile scripts/build_windows_release.py tests/test_windows_installer.py
 
+      - name: Build and run Windows specimen smoke test
+        shell: pwsh
+        run: |
+          $qtRoot = python -c "from scripts.build_windows_release import find_qt_root; print(find_qt_root())"
+          $qtInclude = Join-Path $qtRoot "include"
+          $qtLib = Join-Path $qtRoot "lib"
+          New-Item -ItemType Directory -Force "build/win64" | Out-Null
+          cl /nologo /std:c++17 /utf-8 /EHsc /O2 /MD /DUNICODE /D_UNICODE `
+            "/I$qtInclude" "/I$(Join-Path $qtInclude 'QtCore')" "/I$(Join-Path $qtInclude 'QtGui')" `
+            tests/win_specimen_smoke.cpp /Febuild/win64/win_specimen_smoke.exe /Fobuild/win64/win_specimen_smoke.obj `
+            /link "/LIBPATH:$qtLib" Qt5Core.lib Qt5Gui.lib Qt5Widgets.lib dwrite.lib
+          if ($LASTEXITCODE -ne 0) { throw "Windows specimen smoke test compilation failed" }
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $qtRoot "plugins/platforms"
+          & "build/win64/win_specimen_smoke.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Windows specimen smoke test failed" }
+
       - name: Verify real installer install, coexistence, and uninstall
         shell: pwsh
         run: |

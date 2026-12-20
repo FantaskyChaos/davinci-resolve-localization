@@ -19,7 +19,7 @@ SRC_PROXY_DEF = BASE / "src" / "win_version_proxy.def"
 SRC_INSTALLER = BASE / "src" / "win_installer_gui.cpp"
 SRC_MANIFEST = BASE / "src" / "win_installer_gui.manifest"
 BUILD_DIR = BASE / "build" / "win64"
-RELEASE_DEFAULT = "1.1.9"
+RELEASE_DEFAULT = "1.1.10"
 
 
 def run(command: list[str]) -> None:
@@ -93,7 +93,7 @@ def compile_plugin(qt_root: Path) -> Path:
             str(SRC_PLUGIN), f"/Fe:{output}", f"/Fo:{BUILD_DIR / 'font_search_picker.obj'}",
             "/link", f"/LIBPATH:{qt_lib}", "Qt5Core.lib", "Qt5Gui.lib", "Qt5Widgets.lib",
             "user32.lib", "gdi32.lib", "shell32.lib", "advapi32.lib", "ole32.lib",
-            "imm32.lib", "winmm.lib", "dwmapi.lib", "uxtheme.lib", "version.lib",
+            "imm32.lib", "winmm.lib", "dwmapi.lib", "uxtheme.lib", "version.lib", "dwrite.lib",
         ]
     )
     return output
@@ -160,11 +160,11 @@ def usage_text(version: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default=None, help="release version, defaults to README or 1.1.9")
+    parser.add_argument("--version", default=None, help="release version, defaults to README or 1.1.10")
     args = parser.parse_args()
     version = args.version or detect_version()
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
-        parser.error("version must contain two to four numeric components, for example 1.1.9")
+        parser.error("version must contain two to four numeric components, for example 1.1.10")
 
     qt_root = find_qt_root()
     BUILD_DIR.mkdir(parents=True, exist_ok=True)

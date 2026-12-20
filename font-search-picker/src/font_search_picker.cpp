@@ -108,6 +108,10 @@ public:
 #include <unistd.h>
 #endif
 
+#ifdef _WIN32
+#include "specimen_win.hpp"
+#endif
+
 #include "dirty_fish_avatar.hpp"
 #include "pinyin_initials.hpp"
 #include "pinyin_syllables.hpp"
@@ -627,7 +631,10 @@ struct FontLocaleEntry {
 };
 
 struct FontLocaleMaps {
+    using Entry = FontLocaleEntry;
     QHash<QString, FontLocaleEntry> byName;
+    QHash<QString, QString> enToZh;
+    QHash<QString, QString> zhToEn;
 };
 
 static std::atomic<bool> g_localeMapsReady{false};
@@ -753,6 +760,8 @@ static void buildFontLocaleMapsOnce() {
         if (descs) CFRelease(descs);
         CFRelease(col);
     }
+#else
+    populateWindowsFontLocaleMaps(built);
 #endif
 
     g_localeMaps = std::move(built);
@@ -760,8 +769,10 @@ static void buildFontLocaleMapsOnce() {
 }
 
 static void prewarmFontLocaleMapsAsync() {
-#ifndef _WIN32
     if (g_localeMapsStarted.load(std::memory_order_acquire)) return;
+#ifdef _WIN32
+    buildFontLocaleMapsOnce();
+#else
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                        buildFontLocaleMapsOnce();
                    });
@@ -1325,6 +1336,7 @@ struct Specimen {
     bool fontFound = false;
 #ifdef _WIN32
     QString text;
+    QString renderFamily;
     QVector<QTextLayout::FormatRange> placeholders;
 #else
     std::shared_ptr<std::remove_pointer_t<CTLineRef>> line;
@@ -1370,33 +1382,15 @@ static QStringList missingSpecimenClusters(const QVector<SpecimenCluster> &clust
 }
 
 #ifdef _WIN32
-static bool sameFontFamily(const QString &requested, const QString &actual) {
-    // Qt can add a foundry qualifier to a family as reported by its database.
-    const auto base = [](const QString &name) { return name.section(QLatin1String(" ["), 0, 0).trimmed(); };
-    return base(requested).compare(base(actual), Qt::CaseInsensitive) == 0;
-}
-
-static Specimen buildSpecimen(const QString &source, const QFont &face, const QString &displayName, const QFont &ui) {
+static Specimen buildSpecimen(const QString &source, const QFont &face, const QString &rawName,
+                              const QString &displayName, const QFont &ui) {
+    const auto built = buildWindowsSpecimen(source, rawName, face.family(), displayName, ui);
     Specimen specimen;
-    const QRawFont raw = QRawFont::fromFont(face);
-    if (!raw.isValid() || (!sameFontFamily(face.family(), raw.familyName()) &&
-                           !sameFontFamily(displayName, raw.familyName()) &&
-                           !sameFontFamily(face.family(), QFontInfo(face).family()))) return specimen;
-    specimen.fontFound = true;
-    const auto clusters = specimenClusters(source, [&](uint cp) { return raw.supportsCharacter(cp); });
-    specimen.missing = missingSpecimenClusters(clusters);
-    for (const auto &cluster : clusters) {
-        if (cluster.missing) {
-            QTextLayout::FormatRange range;
-            range.start = specimen.text.size();
-            range.length = 1;
-            range.format.setFont(ui);
-            specimen.placeholders.append(range);
-            specimen.text.append(QChar(0x25A1));
-        } else {
-            specimen.text.append(cluster.text);
-        }
-    }
+    specimen.fontFound = built.fontFound;
+    specimen.missing = built.missing;
+    specimen.text = built.text;
+    specimen.placeholders = built.placeholders;
+    specimen.renderFamily = built.renderFamily;
     return specimen;
 }
 #else
@@ -1530,7 +1524,7 @@ private:
 
     const Specimen &specimenFor(const DisplayRow &row);
 #ifdef _WIN32
-    QFont specimenFont(const DisplayRow &row) const;
+    QFont specimenFont(const DisplayRow &row, const QString &resolvedFamily = {}) const;
 #endif
     void paintSpecimen(QPainter &p, const DisplayRow &row, const QRect &area, bool highlighted);
 
@@ -2843,9 +2837,9 @@ void FontListCanvas::ensureRowVisible(int row) {
 }
 
 #ifdef _WIN32
-QFont FontListCanvas::specimenFont(const DisplayRow &row) const {
+QFont FontListCanvas::specimenFont(const DisplayRow &row, const QString &resolvedFamily) const {
     QFont face = font();
-    face.setFamily(row.renderFamily);
+    face.setFamily(resolvedFamily.isEmpty() ? row.renderFamily : resolvedFamily);
     face.setPointSize(16);
     face.setStyleStrategy(QFont::NoFontMerging);
     return face;
@@ -2861,7 +2855,7 @@ const Specimen &FontListCanvas::specimenFor(const DisplayRow &row) {
     QFont ui = font();
     ui.setPointSize(15);
     return specimenCache_.insert(row.comboIndex,
-        buildSpecimen(specimenText_, specimenFont(row), row.name, ui)).value();
+        buildSpecimen(specimenText_, specimenFont(row), row.rawName, row.name, ui)).value();
 #else
     return specimenCache_.insert(row.comboIndex,
         buildNativeSpecimen(specimenText_, row.rawName, row.renderFamily, 16.0 * logicalDpiY() / 72.0)).value();
@@ -2901,7 +2895,7 @@ void FontListCanvas::paintSpecimen(QPainter &p, const DisplayRow &row, const QRe
     }
     const QColor color = highlighted ? QColor(0xFF, 0xFF, 0xFF) : QColor(0xE1, 0xE1, 0xE8);
 #ifdef _WIN32
-    QTextLayout layout(sample.text, specimenFont(row));
+    QTextLayout layout(sample.text, specimenFont(row, sample.renderFamily));
     layout.setFormats(sample.placeholders);
     QTextOption options;
     options.setWrapMode(QTextOption::NoWrap);
