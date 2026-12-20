@@ -19,7 +19,7 @@ SRC_PROXY_DEF = BASE / "src" / "win_version_proxy.def"
 SRC_INSTALLER = BASE / "src" / "win_installer_gui.cpp"
 SRC_MANIFEST = BASE / "src" / "win_installer_gui.manifest"
 BUILD_DIR = BASE / "build" / "win64"
-RELEASE_DEFAULT = "1.1.10"
+RELEASE_DEFAULT = "1.1.11"
 
 
 def run(command: list[str]) -> None:
@@ -160,11 +160,11 @@ def usage_text(version: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default=None, help="release version, defaults to README or 1.1.10")
+    parser.add_argument("--version", default=None, help="release version, defaults to README or 1.1.11")
     args = parser.parse_args()
     version = args.version or detect_version()
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):
-        parser.error("version must contain two to four numeric components, for example 1.1.10")
+        parser.error("version must contain two to four numeric components, for example 1.1.11")
 
     qt_root = find_qt_root()
     BUILD_DIR.mkdir(parents=True, exist_ok=True)

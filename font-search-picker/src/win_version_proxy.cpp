@@ -1,7 +1,5 @@
-// Shared version.dll proxy for DaVinci Resolve Windows x64 plugins.
-// Loads sibling SplashCustomizer.dll, ColorPageLocalizer.dll,
-// FairlightCompleteLocalizer.dll, and MainUiLocalizer.dll once Qt5Widgets.dll
-// is present in Resolve.exe.
+// Shared version.dll proxy for DaVinci Resolve Windows x64 independent UI plugins.
+// Scan DirtyFishPlugins first, then check legacy plugins beside Resolve.exe.
 // Build x64 with /std:c++17 /utf-8 /EHsc /MT /LD and /DEF:src/win_version_proxy.def.
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
@@ -12,7 +10,8 @@
 #include <windows.h>
 #include <winver.h>
 #include <atomic>
-#include <cstddef>
+#include <set>
+#include <string>
 #include <cwchar>
 
 namespace {
@@ -54,33 +53,32 @@ BOOL CALLBACK loadSystemVersion(PINIT_ONCE, PVOID, PVOID *) {
     return TRUE;
 }
 
-void loadSiblingPlugin(const wchar_t *dirPath, std::size_t dirLen,
-                       const wchar_t *dllName, const char *initSymbol) {
-    wchar_t path[32768] = {};
-    const std::size_t nameLen = std::wcslen(dllName);
-    if (dirLen == 0 || dirLen + nameLen + 1 > ARRAYSIZE(path)) return;
-    CopyMemory(path, dirPath, dirLen * sizeof(wchar_t));
-    CopyMemory(path + dirLen, dllName, (nameLen + 1) * sizeof(wchar_t));
-
-    const DWORD attrs = GetFileAttributesW(path);
-    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-        return;
+struct FilenameLess {
+    bool operator()(const std::wstring &a, const std::wstring &b) const {
+        return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE) == CSTR_LESS_THAN;
     }
+};
+
+bool loadPlugin(const wchar_t *path) {
+    const DWORD attrs = GetFileAttributesW(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) return false;
 
     DWORD previousMode = 0;
     const BOOL modeChanged = SetThreadErrorMode(
         GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previousMode);
     HMODULE plugin = LoadLibraryW(path);
     if (modeChanged) SetThreadErrorMode(previousMode, nullptr);
-    if (!plugin) return;
+    if (!plugin) return false;
 
     using Init = void (__cdecl *)(void);
-    auto init = reinterpret_cast<Init>(GetProcAddress(plugin, initSymbol));
-    if (init) {
-        init();
-    } else {
-        FreeLibrary(plugin);
+    for (const char *symbol : {"DirtyFishPluginInit", "FontSearchPickerInit", "SplashCustomizerInit"}) {
+        if (auto init = reinterpret_cast<Init>(GetProcAddress(plugin, symbol))) {
+            init();
+            return true;
+        }
     }
+    FreeLibrary(plugin);
+    return false;
 }
 
 DWORD WINAPI loadPlugins(LPVOID) {
@@ -90,13 +88,23 @@ DWORD WINAPI loadPlugins(LPVOID) {
     if (length == 0 || length >= ARRAYSIZE(dirPath)) return 0;
     wchar_t *slash = std::wcsrchr(dirPath, L'\\');
     if (!slash) return 0;
-    const std::size_t dirLen = static_cast<std::size_t>((slash + 1) - dirPath);
+    const std::wstring root(dirPath, slash + 1);
+    const std::wstring plugins = root + L"DirtyFishPlugins\\";
+    std::set<std::wstring, FilenameLess> loaded;
+    auto tryLoad = [&](const std::wstring &dir, const wchar_t *name) {
+        if (!loaded.count(name) && loadPlugin((dir + name).c_str())) loaded.insert(name);
+    };
 
-    loadSiblingPlugin(dirPath, dirLen, L"FontSearchPicker.dll", "FontSearchPickerInit");
-    loadSiblingPlugin(dirPath, dirLen, L"SplashCustomizer.dll", "SplashCustomizerInit");
-    loadSiblingPlugin(dirPath, dirLen, L"ColorPageLocalizer.dll", "ColorPageLocalizerInit");
-    loadSiblingPlugin(dirPath, dirLen, L"FairlightCompleteLocalizer.dll", "FairlightCompleteLocalizerInit");
-    loadSiblingPlugin(dirPath, dirLen, L"MainUiLocalizer.dll", "MainUiLocalizerInit");
+    WIN32_FIND_DATAW entry{};
+    HANDLE search = FindFirstFileW((plugins + L"*.dll").c_str(), &entry);
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) tryLoad(plugins, entry.cFileName);
+        } while (FindNextFileW(search, &entry));
+        FindClose(search);
+    }
+    tryLoad(root, L"FontSearchPicker.dll");
+    tryLoad(root, L"SplashCustomizer.dll");
     return 0;
 }
 

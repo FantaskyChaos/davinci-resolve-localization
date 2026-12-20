@@ -58,12 +58,16 @@ def main() -> int:
             check=True,
             timeout=60,
         )
-        run(installer, "--verify-install", resolve_dir)
-        assert (resolve_dir / "FontSearchPicker.dll").is_file()
-        assert (resolve_dir / "version.dll").is_file()
-        run(installer, "--verify-install", resolve_dir)
-        assert (resolve_dir / "FontSearchPicker.dll").is_file()
-        assert (resolve_dir / "version.dll").is_file()
+        plugins = resolve_dir / "DirtyFishPlugins"
+        plugin = plugins / "FontSearchPicker.dll"
+        legacy = resolve_dir / "FontSearchPicker.dll"
+        proxy = resolve_dir / "version.dll"
+        legacy.write_bytes(b"legacy picker")
+        for _ in range(2):
+            run(installer, "--verify-install", resolve_dir)
+            assert plugin.is_file()
+            assert not legacy.exists()
+            assert proxy.is_file()
 
         resolve_process = subprocess.Popen([str(resolve_dir / "Resolve.exe")])
         try:
@@ -74,15 +78,29 @@ def main() -> int:
             resolve_process.terminate()
             resolve_process.wait(timeout=10)
 
-        # A coexisting patch keeps the shared proxy during FontSearchPicker removal.
-        (resolve_dir / "SplashCustomizer.dll").write_bytes(b"other patch")
+        other = plugins / "OtherTool.dll"
+        other.write_bytes(b"other tool")
+        legacy.write_bytes(b"legacy picker")
         run(installer, "--verify-uninstall", resolve_dir)
-        assert not (resolve_dir / "FontSearchPicker.dll").exists()
-        assert (resolve_dir / "version.dll").is_file()
+        assert not plugin.exists()
+        assert not legacy.exists()
+        assert other.read_bytes() == b"other tool"
+        assert proxy.is_file()
 
-        (resolve_dir / "SplashCustomizer.dll").unlink()
+        other.unlink()
+        splash = resolve_dir / "SplashCustomizer.dll"
+        splash.write_bytes(b"other patch")
+        run(installer, "--verify-install", resolve_dir)
         run(installer, "--verify-uninstall", resolve_dir)
-        assert not (resolve_dir / "version.dll").exists()
+        assert not plugin.exists()
+        assert splash.read_bytes() == b"other patch"
+        assert proxy.is_file()
+
+        splash.unlink()
+        run(installer, "--verify-install", resolve_dir)
+        run(installer, "--verify-uninstall", resolve_dir)
+        assert not proxy.exists()
+        assert not plugins.exists()
     print("Windows installer install/coexist/uninstall verification passed")
     return 0
 

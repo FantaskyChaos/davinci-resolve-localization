@@ -42,6 +42,7 @@ namespace {
 constexpr wchar_t kWindowClass[] = L"FontSearchPickerInstallerWindow";
 constexpr wchar_t kWindowTitle[] = L"脏鱼达芬奇字体选择器";
 constexpr wchar_t kDefaultResolveDir[] = L"C:\\Program Files\\Blackmagic Design\\DaVinci Resolve";
+constexpr wchar_t kPluginDir[] = L"DirtyFishPlugins";
 constexpr wchar_t kPluginName[] = L"FontSearchPicker.dll";
 constexpr wchar_t kProxyName[] = L"version.dll";
 constexpr wchar_t kResolveName[] = L"Resolve.exe";
@@ -212,11 +213,38 @@ bool writeBytesAtomically(const std::wstring &target, const std::vector<unsigned
     return true;
 }
 
+bool removeIfPresent(const std::wstring &path) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    if (attrs & FILE_ATTRIBUTE_DIRECTORY) return false;
+    if (attrs & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(path.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+    return DeleteFileW(path.c_str()) != FALSE;
+}
+
 bool hasOtherPatch(const std::wstring &dir) {
     for (const auto *name : kOtherPatches) {
         if (fileExists(joinPath(dir, name))) return true;
     }
-    return false;
+    WIN32_FIND_DATAW entry{};
+    const auto pattern = joinPath(joinPath(dir, kPluginDir), L"*.dll");
+    HANDLE search = FindFirstFileW(pattern.c_str(), &entry);
+    if (search == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+    }
+    // Keep the proxy if enumeration fails before we can confirm the slot is empty.
+    do {
+        if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            FindClose(search);
+            return true;
+        }
+    } while (FindNextFileW(search, &entry));
+    const DWORD error = GetLastError();
+    FindClose(search);
+    return error != ERROR_NO_MORE_FILES;
 }
 
 bool validResolveDirectory(const std::wstring &dir) {
@@ -229,7 +257,9 @@ int installFiles(const std::wstring &dir) {
     std::vector<unsigned char> plugin;
     std::vector<unsigned char> proxy;
     if (!resourceBytes(kResourcePlugin, plugin) || !resourceBytes(kResourceProxy, proxy)) return 4;
-    const std::wstring pluginPath = joinPath(dir, kPluginName);
+    const auto pluginDir = joinPath(dir, kPluginDir);
+    if (!CreateDirectoryW(pluginDir.c_str(), nullptr) && !directoryExists(pluginDir)) return 5;
+    const auto pluginPath = joinPath(pluginDir, kPluginName);
     const std::wstring proxyPath = joinPath(dir, kProxyName);
     const bool hadPlugin = fileExists(pluginPath);
     std::vector<unsigned char> previousPlugin;
@@ -240,19 +270,19 @@ int installFiles(const std::wstring &dir) {
         else DeleteFileW(pluginPath.c_str());
         return 6;
     }
+    if (!removeIfPresent(joinPath(dir, kPluginName))) return 5;
     return 0;
 }
 
 int uninstallFiles(const std::wstring &dir) {
     if (!validResolveDirectory(dir)) return 2;
     if (resolveIsRunning()) return 3;
-    const std::wstring plugin = joinPath(dir, kPluginName);
-    const std::wstring proxy = joinPath(dir, kProxyName);
-    SetFileAttributesW(plugin.c_str(), FILE_ATTRIBUTE_NORMAL);
-    if (fileExists(plugin) && !DeleteFileW(plugin.c_str())) return 5;
+    const auto pluginDir = joinPath(dir, kPluginDir);
+    if (!removeIfPresent(joinPath(pluginDir, kPluginName)) ||
+        !removeIfPresent(joinPath(dir, kPluginName))) return 5;
     if (!hasOtherPatch(dir)) {
-        SetFileAttributesW(proxy.c_str(), FILE_ATTRIBUTE_NORMAL);
-        if (fileExists(proxy) && !DeleteFileW(proxy.c_str())) return 6;
+        if (!removeIfPresent(joinPath(dir, kProxyName))) return 6;
+        RemoveDirectoryW(pluginDir.c_str());
     }
     return 0;
 }
@@ -271,7 +301,8 @@ std::wstring statusText(const std::wstring &dir) {
     if (!validResolveDirectory(dir)) {
         return L"状态：未找到 Resolve.exe，请选择达芬奇安装目录。";
     }
-    const bool installed = fileExists(joinPath(dir, kPluginName));
+    const bool installed = fileExists(joinPath(joinPath(dir, kPluginDir), kPluginName)) ||
+                           fileExists(joinPath(dir, kPluginName));
     const bool proxy = fileExists(joinPath(dir, kProxyName));
     std::wstring status = installed ? L"状态：已安装" : L"状态：未安装";
     status += proxy ? L"，共享组件已存在" : L"，共享组件未安装";
@@ -409,8 +440,10 @@ int runVerify(const wchar_t *operation, const wchar_t *directory) {
     if (!install && !uninstall) return 2;
     const int code = install ? installFiles(dir) : uninstallFiles(dir);
     if (code != 0) return code;
-    if (install && (!fileExists(joinPath(dir, kPluginName)) || !fileExists(joinPath(dir, kProxyName)))) return 7;
-    if (uninstall && fileExists(joinPath(dir, kPluginName))) return 8;
+    const bool plugin = fileExists(joinPath(joinPath(dir, kPluginDir), kPluginName));
+    const bool legacy = fileExists(joinPath(dir, kPluginName));
+    if (install && (!plugin || legacy || !fileExists(joinPath(dir, kProxyName)))) return 7;
+    if (uninstall && (plugin || legacy)) return 8;
     if (uninstall && !hasOtherPatch(dir) && fileExists(joinPath(dir, kProxyName))) return 9;
     return 0;
 }

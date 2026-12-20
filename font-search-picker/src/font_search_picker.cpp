@@ -3557,6 +3557,10 @@ extern "C" __declspec(dllexport) void FontSearchPickerInit(void) {
     if (worker) CloseHandle(worker);
 }
 
+extern "C" __declspec(dllexport) void DirtyFishPluginInit(void) {
+    FontSearchPickerInit();
+}
+
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID /*reserved*/) {
     if (reason == DLL_PROCESS_ATTACH) {
         font_picker::g_selfModule = module;
