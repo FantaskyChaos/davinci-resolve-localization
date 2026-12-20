@@ -137,8 +137,9 @@ def compile_installer(resources: Path, version_header: Path, version: str) -> Pa
         [
             "cl", "/nologo", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
             "/DUNICODE", "/D_UNICODE", f"/I{version_header.parent}", str(SRC_INSTALLER),
-            str(resources), f"/Fe:{output}", "/link", "/SUBSYSTEM:WINDOWS", "/MANIFEST:NO",
-            "user32.lib", "shell32.lib", "comctl32.lib", "advapi32.lib", "ole32.lib",
+            str(resources), f"/Fe:{output}", f"/Fo:{BUILD_DIR / 'win_installer_gui.obj'}",
+            "/link", "/SUBSYSTEM:WINDOWS", "/MANIFEST:NO",
+            "user32.lib", "gdi32.lib", "shell32.lib", "comctl32.lib", "advapi32.lib", "ole32.lib",
         ]
     )
     return output
