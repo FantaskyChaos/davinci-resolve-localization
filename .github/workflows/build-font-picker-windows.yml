@@ -1,0 +1,76 @@
+name: Build Windows Font Search Picker
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "font-search-picker/**"
+      - ".github/workflows/build-font-picker-windows.yml"
+    tags:
+      - "font-picker-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (leave empty to use README/default)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: font-search-picker
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt 5.15.2 MSVC x64
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "5.15.2"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_msvc2019_64"
+          cache: "true"
+
+      - name: Build Windows x64 plugin and single-file installer
+        shell: cmd
+        run: python scripts/build_windows_release.py ${{ inputs.version && format('--version {0}', inputs.version) || '' }}
+
+      - name: Check Python scripts
+        shell: cmd
+        run: python -m py_compile scripts/build_windows_release.py tests/test_windows_installer.py
+
+      - name: Verify real installer install, coexistence, and uninstall
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem "release/*/Windows-x64/*-Windows安装器.exe" | Select-Object -First 1
+          if (-not $installer) { throw "Installer EXE was not produced" }
+          python tests/test_windows_installer.py --installer $installer.FullName
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DaVinci-Resolve-Font-Search-Picker-Windows-x64
+          path: |
+            font-search-picker/release/*-Windows-x64.zip
+            font-search-picker/release/*-Windows-x64.zip.sha256
+            font-search-picker/release/*/Windows-x64/*.exe
+            font-search-picker/release/*/Windows-x64/manifest.json
+          if-no-files-found: error
+
