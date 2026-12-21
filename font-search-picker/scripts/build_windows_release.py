@@ -19,7 +19,7 @@ SRC_PROXY_DEF = BASE / "src" / "win_version_proxy.def"
 SRC_INSTALLER = BASE / "src" / "win_installer_gui.cpp"
 SRC_MANIFEST = BASE / "src" / "win_installer_gui.manifest"
 BUILD_DIR = BASE / "build" / "win64"
-RELEASE_DEFAULT = "1.1.12"
+RELEASE_DEFAULT = "1.1.15"
 
 
 def run(command: list[str]) -> None:

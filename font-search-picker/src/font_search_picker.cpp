@@ -68,6 +68,7 @@ public:
 #include <QtWidgets/qaction.h>
 #include <QtWidgets/qabstractbutton.h>
 #include <QtWidgets/qapplication.h>
+#include <QtWidgets/qcolordialog.h>
 #include <QtWidgets/qfiledialog.h>
 #include <QtWidgets/qframe.h>
 #include <QtWidgets/qinputdialog.h>
@@ -132,6 +133,7 @@ struct PickerConfig {
     bool localizeFontNames = true;
     bool showCategoryBar = false;              // Clean single-list by default; optional tab bar
     QString sortMode = QLatin1String("style"); // "style" | "language" | "name"
+    QString accentColor = QLatin1String("#E05A47"); // Customizable UI accent hex color
     QStringList favorites;
     QStringList recents;
     QStringList customGroups;                  // User-created custom group names
@@ -312,6 +314,12 @@ static void loadConfig() {
             g_config.sortMode = m;
         }
     }
+    if (obj.contains(QLatin1String("accentColor"))) {
+        const QColor parsed(obj.value(QLatin1String("accentColor")).toString().trimmed());
+        if (parsed.isValid()) {
+            g_config.accentColor = parsed.name(QColor::HexRgb).toUpper();
+        }
+    }
     g_config.collapsedGroups.clear();
     for (const QJsonValue &v : obj.value(QLatin1String("collapsedGroups")).toArray()) {
         const QString s = v.toString().trimmed();
@@ -350,6 +358,7 @@ static void saveConfig() {
     obj.insert(QLatin1String("localizeFontNames"), g_config.localizeFontNames);
     obj.insert(QLatin1String("showCategoryBar"), g_config.showCategoryBar);
     obj.insert(QLatin1String("sortMode"), g_config.sortMode);
+    obj.insert(QLatin1String("accentColor"), g_config.accentColor);
     QJsonArray collapsed;
     for (const QString &s : g_config.collapsedGroups) collapsed.append(s);
     obj.insert(QLatin1String("collapsedGroups"), collapsed);
@@ -1299,8 +1308,71 @@ static std::optional<QString> readInspectorText(QComboBox *combo) {
     }
     if (nearby) return read(nearby);
 
-    // QTabWidget also hosts its pages in a QStackedWidget. Stay in the
-    // nearest page group and reject other inspectors, even on hidden pages.
+    // Subtitle inspector ("字幕" / "轨道"): the Track tab hosts the font combo
+    // while the Caption tab (hidden sibling page) hosts the subtitle text box
+    // and often another hidden per-caption font combo plus nested stacks.
+    auto isSubtitleWidget = [](const QObject *obj) {
+        if (!obj) return false;
+        const char *cls = obj->metaObject()->className();
+        return (cls && (std::strstr(cls, "Subtitle") != nullptr || std::strstr(cls, "Caption") != nullptr)) ||
+               obj->objectName().contains(QLatin1String("Subtitle"), Qt::CaseInsensitive) ||
+               obj->objectName().contains(QLatin1String("Caption"), Qt::CaseInsensitive);
+    };
+
+    bool inSubtitleInspector = isSubtitleWidget(combo);
+    QWidget *subtitleRoot = nullptr;
+    for (QWidget *cur = combo->parentWidget(); cur && !cur->isWindow(); cur = cur->parentWidget()) {
+        if (isSubtitleWidget(cur)) {
+            inSubtitleInspector = true;
+            subtitleRoot = cur;
+        }
+    }
+
+    if (inSubtitleInspector) {
+        QWidget *searchRoot = subtitleRoot ? subtitleRoot : combo->parentWidget();
+        for (int depth = 0; searchRoot && !searchRoot->isWindow() && depth < 12;
+             ++depth, searchRoot = searchRoot->parentWidget()) {
+            const auto children = searchRoot->findChildren<QWidget *>();
+            if (children.size() > 5000) break;
+            QWidget *bestEditor = nullptr;
+            int bestScore = 0;
+            QString bestText;
+            for (auto *widget : children) {
+                if (!widget || widget == combo || widget->window() != combo->window() ||
+                    widget->property("readOnly").toBool()) continue;
+                const bool multiline = widget->inherits("QPlainTextEdit") || widget->inherits("QTextEdit");
+                if (!multiline) continue;
+                bool nested = false;
+                for (QWidget *p = widget->parentWidget(); p && p != searchRoot; p = p->parentWidget()) {
+                    if (p->inherits("QComboBox") || p->inherits("QPlainTextEdit") || p->inherits("QTextEdit")) {
+                        nested = true;
+                        break;
+                    }
+                }
+                if (nested) continue;
+                auto value = read(widget);
+                if (!value || value->trimmed().isEmpty()) continue;
+                int score = 1;
+                if (isSubtitleWidget(widget) || styledTextMarker(widget->objectName()) ||
+                    styledTextMarker(widget->accessibleName())) {
+                    score += 3;
+                }
+                if (widget->height() >= 36) score += 1;
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestEditor = widget;
+                    bestText = *value;
+                }
+            }
+            if (bestEditor) return bestText;
+        }
+        // In Resolve's Subtitle -> Track tab, Resolve may not instantiate or populate
+        // the per-caption editor until a specific caption is opened. Provide a clean
+        // subtitle preview sample so Tab试字 always works on Subtitle tracks.
+        return trUi("字幕效果预览 Subtitle 123", "Subtitle Preview 123");
+    }
+
+    // Generic fallback for other stacked/tabbed inspectors (keeps strict single-font-control guard).
     QWidget *currentPage = combo;
     scope = combo->parentWidget();
     for (int depth = 0; scope && !scope->isWindow() && depth < 8;
@@ -1641,6 +1713,40 @@ protected:
     }
 };
 
+struct AccentPreset {
+    const char *zh;
+    const char *en;
+    const char *hex;
+};
+
+static constexpr AccentPreset kAccentPresets[] = {
+    {"达芬奇红（默认）", "Resolve Red (Default)", "#E05A47"},
+    {"海盐蓝",           "Ocean Blue",            "#4A90E2"},
+    {"翡翠绿",           "Emerald Green",         "#3EB489"},
+    {"琥珀金",           "Amber Gold",            "#E5A93B"},
+    {"极光紫",           "Aurora Purple",         "#9B72F2"},
+    {"极简银白",         "Minimal Silver",        "#D0D4DC"},
+};
+
+static QColor currentAccentColor() {
+    const QColor c(g_config.accentColor);
+    return c.isValid() ? c : QColor(0xE0, 0x5A, 0x47);
+}
+
+static QColor accentForegroundColor(const QColor &bg) {
+    const double luma = 0.299 * bg.redF() + 0.587 * bg.greenF() + 0.114 * bg.blueF();
+    return luma > 0.62 ? QColor(0x16, 0x16, 0x1A) : QColor(0xFF, 0xFF, 0xFF);
+}
+
+static QColor accentSubtleSurface(const QColor &accent) {
+    const QColor base(0x2B, 0x2B, 0x32);
+    return QColor(
+        static_cast<int>(base.red()   * 0.78 + accent.red()   * 0.22),
+        static_cast<int>(base.green() * 0.78 + accent.green() * 0.22),
+        static_cast<int>(base.blue()  * 0.78 + accent.blue()  * 0.22)
+    );
+}
+
 class SpecimenToggle final : public QAbstractButton {
 public:
     explicit SpecimenToggle(QWidget *parent) : QAbstractButton(parent) {
@@ -1654,8 +1760,9 @@ protected:
     void paintEvent(QPaintEvent *) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(hasFocus() ? QColor(0xE0, 0x5A, 0x47) : QColor(0x4C, 0x4C, 0x57));
-        painter.setBrush(isChecked() ? QColor(0x43, 0x32, 0x36) : QColor(0x2B, 0x2B, 0x32));
+        const QColor accent = currentAccentColor();
+        painter.setPen(hasFocus() ? accent : QColor(0x4C, 0x4C, 0x57));
+        painter.setBrush(isChecked() ? accentSubtleSurface(accent) : QColor(0x2B, 0x2B, 0x32));
         painter.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 4, 4);
         painter.setPen(QColor(0xED, 0xED, 0xF2));
         painter.drawText(rect(), Qt::AlignCenter, text());
@@ -1859,20 +1966,7 @@ public:
         searchEdit_ = new QLineEdit(this);
         searchEdit_->setObjectName(QLatin1String("ResolveFontSearchEdit"));
         searchEdit_->setClearButtonEnabled(false);
-        searchEdit_->setStyleSheet(QLatin1String(
-            "QLineEdit#ResolveFontSearchEdit {"
-            "  background-color: #18181C;"
-            "  color: #EAEAEF;"
-            "  border: 1px solid #3C3C46;"
-            "  border-radius: 4px;"
-            "  padding: 4px 82px 4px 8px;"
-            "  font-size: 13px;"
-            "  selection-background-color: #E05A47;"
-            "}"
-            "QLineEdit#ResolveFontSearchEdit:focus {"
-            "  border: 1px solid #E05A47;"
-            "}"
-        ));
+        applyThemeStyles();
         searchEdit_->installEventFilter(this);
 
         clearBtn_ = new ClearSearchButton(this, searchEdit_);
@@ -1930,11 +2024,68 @@ public:
         });
     }
 
+    void applyThemeStyles() {
+        const QColor accent = currentAccentColor();
+        const QString hex = accent.name(QColor::HexRgb);
+        const QString selText = accentForegroundColor(accent).name(QColor::HexRgb);
+        if (searchEdit_) {
+            searchEdit_->setStyleSheet(QStringLiteral(
+                "QLineEdit#ResolveFontSearchEdit {"
+                "  background-color: #18181C;"
+                "  color: #EAEAEF;"
+                "  border: 1px solid #3C3C46;"
+                "  border-radius: 4px;"
+                "  padding: 4px 82px 4px 8px;"
+                "  font-size: 13px;"
+                "  selection-background-color: %1;"
+                "  selection-color: %2;"
+                "}"
+                "QLineEdit#ResolveFontSearchEdit:focus {"
+                "  border: 1px solid %1;"
+                "}"
+            ).arg(hex, selText));
+        }
+        if (specimenToggle_) specimenToggle_->update();
+        if (categoryBar_) categoryBar_->update();
+        if (canvas_) canvas_->update();
+        update();
+    }
+
+    void onSetAccentColor(const QString &hex) {
+        const QColor c(hex);
+        if (!c.isValid()) return;
+        g_config.accentColor = c.name(QColor::HexRgb).toUpper();
+        saveConfig();
+        applyThemeStyles();
+        if (isVisible() && searchEdit_) searchEdit_->setFocus(Qt::OtherFocusReason);
+    }
+
+    void onPickCustomAccentColor() {
+        QPointer<QComboBox> savedCombo = targetCombo_;
+        const QString savedQuery = searchEdit_ ? searchEdit_->text() : QString();
+        restoreOriginalFont();
+        confirmed_ = true;
+        close();
+        QTimer::singleShot(30, [this, savedCombo, savedQuery]() {
+            const QColor picked = QColorDialog::getColor(
+                currentAccentColor(),
+                QApplication::activeWindow(),
+                trUi("选择主题强调色", "Choose Accent Color"));
+            if (picked.isValid()) {
+                g_config.accentColor = picked.name(QColor::HexRgb).toUpper();
+                saveConfig();
+                applyThemeStyles();
+            }
+            if (savedCombo) openForCombo(savedCombo, savedQuery);
+        });
+    }
+
     void openForCombo(QComboBox *combo, const QString &initialText = QString()) {
         QPointer<QComboBox> nextCombo(combo);
         if (isVisible()) close();
         combo = nextCombo.data();
         if (!combo) return;
+        applyThemeStyles();
         targetCombo_ = combo;
         originalIndex_ = combo->currentIndex();
         originalName_ = originalIndex_ >= 0 ? combo->itemText(originalIndex_) : QString();
@@ -2204,6 +2355,17 @@ public:
         actSortName->setCheckable(true);
         actSortName->setChecked(g_config.sortMode == QLatin1String("name"));
 
+        QMenu *themeMenu = menu.addMenu(trUi("主题强调色", "Accent Color"));
+        const QString curAccent = currentAccentColor().name(QColor::HexRgb).toUpper();
+        for (const auto &preset : kAccentPresets) {
+            QAction *a = themeMenu->addAction(trUi(preset.zh, preset.en));
+            a->setCheckable(true);
+            a->setChecked(curAccent == QLatin1String(preset.hex));
+            a->setData(QLatin1String("accent:") + QLatin1String(preset.hex));
+        }
+        themeMenu->addSeparator();
+        QAction *actCustomAccent = themeMenu->addAction(trUi("自定义颜色…", "Custom Color..."));
+
         QAction *chosen = menu.exec(globalPos);
         if (groupsChanged && isVisible()) {
             refreshEntryCategories();
@@ -2214,6 +2376,12 @@ public:
         }
         if (!chosen) {
             if (isVisible()) searchEdit_->setFocus(Qt::OtherFocusReason);
+            return;
+        }
+        if (chosen == actCustomAccent) { onPickCustomAccentColor(); return; }
+        const QString chosenData = chosen->data().toString();
+        if (chosenData.startsWith(QLatin1String("accent:"))) {
+            onSetAccentColor(chosenData.mid(7));
             return;
         }
         if (chosen == actSortStyle) { onSetSortMode(QLatin1String("style")); return; }
@@ -2755,10 +2923,11 @@ void CategoryTabBar::paintEvent(QPaintEvent *) {
         const bool isHover = (i == hoveredIdx_);
 
         if (isActive) {
+            const QColor accent = currentAccentColor();
             p.setPen(Qt::NoPen);
-            p.setBrush(QColor(0xE0, 0x5A, 0x47));
+            p.setBrush(accent);
             p.drawRoundedRect(r, 10, 10);
-            p.setPen(QColor(0xFF, 0xFF, 0xFF));
+            p.setPen(accentForegroundColor(accent));
         } else if (t.isAdd) {
             p.setPen(QPen(isHover ? QColor(0x9A, 0x9A, 0xAA) : QColor(0x46, 0x46, 0x54), 1.0));
             p.setBrush(isHover ? QColor(0x2F, 0x2F, 0x38) : Qt::NoBrush);
@@ -3048,7 +3217,9 @@ void FontListCanvas::paintEvent(QPaintEvent *) {
             const int x0 = textRect.left() + fm.horizontalAdvance(before);
             const int mw = fm.horizontalAdvance(mid);
             p.setPen(Qt::NoPen);
-            p.setBrush(QColor(0xE0, 0x5A, 0x47, 95));
+            QColor hi = currentAccentColor();
+            hi.setAlpha(95);
+            p.setBrush(hi);
             p.drawRoundedRect(QRect(x0 - 1, textRect.top() + 5, mw + 2, textRect.height() - 10), 3, 3);
         }
 
@@ -3059,7 +3230,7 @@ void FontListCanvas::paintEvent(QPaintEvent *) {
         // Current selection checkmark
         if (isCur) {
             p.setFont(uiFont);
-            p.setPen(QColor(0xE0, 0x5A, 0x47));
+            p.setPen(currentAccentColor());
             p.drawText(QRect(contentRight - 22, rowRect.top(), 18, rH),
                        Qt::AlignCenter, QString::fromUtf8("✓"));
         }
@@ -3394,6 +3565,39 @@ private:
                 QObject::connect(actCatBar, &QAction::toggled, this, [](bool on) {
                     g_config.showCategoryBar = on;
                     saveConfig();
+                });
+
+                QMenu *themeSub = sub->addMenu(trUi("主题强调色", "Accent Color"));
+                QList<QAction *> presetActions;
+                for (const auto &preset : kAccentPresets) {
+                    QAction *a = themeSub->addAction(trUi(preset.zh, preset.en));
+                    a->setCheckable(true);
+                    a->setData(QLatin1String(preset.hex));
+                    presetActions.append(a);
+                    QObject::connect(a, &QAction::triggered, this, [this, hex = QLatin1String(preset.hex)]() {
+                        g_config.accentColor = QString(hex).toUpper();
+                        saveConfig();
+                        if (popup_) popup_->applyThemeStyles();
+                    });
+                }
+                themeSub->addSeparator();
+                QAction *actCustomColor = themeSub->addAction(trUi("自定义颜色…", "Custom Color..."));
+                QObject::connect(actCustomColor, &QAction::triggered, this, [this]() {
+                    const QColor picked = QColorDialog::getColor(
+                        currentAccentColor(),
+                        QApplication::activeWindow(),
+                        trUi("选择主题强调色", "Choose Accent Color"));
+                    if (picked.isValid()) {
+                        g_config.accentColor = picked.name(QColor::HexRgb).toUpper();
+                        saveConfig();
+                        if (popup_) popup_->applyThemeStyles();
+                    }
+                });
+                QObject::connect(themeSub, &QMenu::aboutToShow, this, [presetActions]() {
+                    const QString cur = currentAccentColor().name(QColor::HexRgb).toUpper();
+                    for (QAction *a : presetActions) {
+                        if (a) a->setChecked(cur == a->data().toString());
+                    }
                 });
 
                 sub->addSeparator();
