@@ -29,9 +29,33 @@ static auto resolveSpecimenFace(const QString &rawName, const QString &renderFam
         if (auto face = verified(base)) return face;
     }
     // The font catalog can become ready after the popup has opened.
-    if (const auto *maps = tryGetFontLocaleMaps()) {
-        const auto it = maps->byName.constFind(fontLookupKey(base));
-        if (it != maps->byName.constEnd()) return verified(it->family);
+    const auto *maps = tryGetFontLocaleMaps();
+    for (QString name = base; !name.isEmpty(); name = withoutSpecimenStyle(name)) {
+        if (name != base) {
+            if (auto face = verified(name)) return face;
+        }
+        const auto key = fontLookupKey(name);
+        if (maps) {
+            const auto it = maps->byName.constFind(key);
+            if (it != maps->byName.constEnd()) {
+                if (auto face = verified(it->family)) return face;
+            }
+        }
+        const auto query = cfFromQString(name);
+        if (!query) continue;
+        for (auto attribute : {kCTFontFamilyNameAttribute, kCTFontDisplayNameAttribute}) {
+            const void *keys[] = {attribute};
+            const void *values[] = {query.get()};
+            const auto attrs = adoptCF(CFDictionaryCreate(kCFAllocatorDefault, keys, values, 1,
+                &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks));
+            if (!attrs) continue;
+            const auto descriptor = adoptCF(CTFontDescriptorCreateWithAttributes(attrs.get()));
+            if (!descriptor) continue;
+            const auto match = adoptCF(CTFontDescriptorCreateMatchingFontDescriptor(descriptor.get(), nullptr));
+            if (!match) continue;
+            auto face = adoptCF(CTFontCreateWithFontDescriptor(match.get(), size, nullptr));
+            if (face && nativeFontMatches(face.get(), key)) return face;
+        }
     }
     return adoptCF(CTFontRef(nullptr));
 }

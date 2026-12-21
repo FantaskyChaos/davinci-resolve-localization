@@ -6,6 +6,7 @@
 #define NOMINMAX
 #endif
 
+#include "specimen_style.hpp"
 #include <dwrite.h>
 #include <wrl/client.h>
 
@@ -82,26 +83,10 @@ inline QString familyBase(QString name) {
 
 inline QString fuzzyKey(QString name) {
     name = lookupKey(familyBase(std::move(name)));
-    static const QStringList suffixes = {
-        QStringLiteral(" semi bold"), QStringLiteral(" semibold"), QStringLiteral(" extra bold"),
-        QStringLiteral(" extrabold"), QStringLiteral(" ultra bold"), QStringLiteral(" ultrabold"),
-        QStringLiteral(" demi bold"), QStringLiteral(" demibold"), QStringLiteral(" bold"),
-        QStringLiteral(" regular"), QStringLiteral(" normal"), QStringLiteral(" medium"),
-        QStringLiteral(" extra light"), QStringLiteral(" light"), QStringLiteral(" thin"),
-        QStringLiteral(" black"), QStringLiteral(" heavy"), QStringLiteral(" book"),
-        QStringLiteral(" italic"), QStringLiteral(" oblique"), QStringLiteral(" condensed")
-    };
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (const QString &suffix : suffixes) {
-            if (name.endsWith(suffix) && name.size() > suffix.size()) {
-                name.chop(suffix.size());
-                name = name.trimmed();
-                changed = true;
-                break;
-            }
-        }
+    for (;;) {
+        const auto shorter = withoutSpecimenStyle(name);
+        if (shorter.isEmpty()) break;
+        name = shorter;
     }
     return name;
 }
@@ -296,7 +281,15 @@ inline WindowsSpecimenResult buildWindowsSpecimen(const QString &source, const Q
                                                    const QString &renderFamily, const QString &displayName,
                                                    const QFont &ui) {
     using namespace specimen_win_detail;
-    const QStringList candidates{rawName, renderFamily, displayName};
+    QStringList candidates{rawName, renderFamily, displayName};
+    const auto originals = candidates;
+    for (const auto &candidate : originals) {
+        auto family = familyBase(candidate);
+        while (!family.isEmpty()) {
+            if (!candidates.contains(family)) candidates.append(family);
+            family = withoutSpecimenStyle(family);
+        }
+    }
     const auto &index = fontIndex();
     if (const FamilyRecord *record = findFamily(index, candidates)) {
         ComPtr<IDWriteFont> font;

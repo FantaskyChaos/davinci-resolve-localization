@@ -23,6 +23,9 @@ extern "C" void comboConstruct(void *, QWidget *) asm("__ZN9QComboBoxC1EP7QWidge
 extern "C" void comboItems(void *, int, const QStringList &) asm("__ZN9QComboBox11insertItemsEiRK11QStringList");
 extern "C" int comboCurrent(void *) asm("__ZNK9QComboBox12currentIndexEv");
 extern "C" void comboSet(void *, int) asm("__ZN9QComboBox15setCurrentIndexEi");
+extern "C" void stackConstruct(void *, QWidget *) asm("__ZN14QStackedWidgetC1EP7QWidget");
+extern "C" int stackAdd(void *, QWidget *) asm("__ZN14QStackedWidget9addWidgetEP7QWidget");
+extern "C" void stackSet(void *, int) asm("__ZN14QStackedWidget15setCurrentIndexEi");
 extern "C" void plainTextConstruct(void *, QWidget *) asm("__ZN14QPlainTextEditC1EP7QWidget");
 extern "C" void plainTextSet(void *, const QString &) asm("__ZN14QPlainTextEdit12setPlainTextERK7QString");
 extern "C" QPixmap widgetGrab(QWidget *, const QRect &) asm("__ZN7QWidget4grabERK5QRect");
@@ -299,7 +302,22 @@ int main(int argc, char **argv) {
      edit->setText(s("Ark Pixel 10px proportional zh_cn 英文"));
      check(canReadCandidate("未找到匹配字体"), "the small Ark Pixel zh_cn face is excluded from the English group");
    }
+   key(edit,Qt::Key_Escape);
+   alignas(64) unsigned char stackStorage[2048];
+   stackConstruct(stackStorage, &window);
+   auto *stack = reinterpret_cast<QWidget *>(stackStorage);
+   stack->setGeometry(0,0,590,440);
+   plainTextSet(textStorage, s("字幕试字"));
+   stackAdd(stackStorage, &editors);
+   stackAdd(stackStorage, &controls);
+   stackSet(stackStorage, 1);
+   stack->show();
+   QCoreApplication::processEvents();
+   open();
+   edit->setText(s("Arial"));
    toggle->click();
+   check(combo->isVisible() && !content->isVisible() && canReadCandidate("字、幕、试") &&
+         !canReadCandidate("未读取到当前文本框"), "Track previews the hidden Subtitle page in the same stack");
    check(toggle->isChecked() && rememberedMode().toBool(), "the existing button can enable and persist trial text for the next process");
    fflush(stderr); _Exit(failures ? 1 : 0);
  });

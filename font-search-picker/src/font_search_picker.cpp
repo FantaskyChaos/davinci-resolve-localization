@@ -108,6 +108,7 @@ public:
 #include <unistd.h>
 #endif
 
+#include "specimen_style.hpp"
 #ifdef _WIN32
 #include "specimen_win.hpp"
 #endif
@@ -1296,7 +1297,44 @@ static std::optional<QString> readInspectorText(QComboBox *combo) {
         if (best >= 2) return ambiguous ? std::nullopt : read(choice);
         if (choice && !ambiguous && !nearby) nearby = choice;
     }
-    return nearby ? read(nearby) : std::nullopt;
+    if (nearby) return read(nearby);
+
+    // QTabWidget also hosts its pages in a QStackedWidget. Stay in the
+    // nearest page group and reject other inspectors, even on hidden pages.
+    QWidget *currentPage = combo;
+    scope = combo->parentWidget();
+    for (int depth = 0; scope && !scope->isWindow() && depth < 8;
+         ++depth, currentPage = scope, scope = scope->parentWidget()) {
+        if (!scope->inherits("QStackedWidget") && !scope->inherits("QTabWidget")) continue;
+        const auto children = scope->findChildren<QWidget *>();
+        if (children.size() > 480) break;
+        QWidget *choice = nullptr;
+        for (auto *widget : children) {
+            if (widget != combo && widget->inherits("QComboBox") &&
+                isFontFamilyCombo(static_cast<QComboBox *>(widget))) return std::nullopt;
+            if (!(widget->inherits("QPlainTextEdit") || widget->inherits("QTextEdit")) ||
+                widget->window() != combo->window() || !widget->isEnabled() ||
+                widget->property("readOnly").toBool()) continue;
+            QWidget *page = widget;
+            while (page && page->parentWidget() != scope) {
+                page = page->parentWidget();
+                if (page && (page->inherits("QComboBox") || page->inherits("QPlainTextEdit") ||
+                             page->inherits("QTextEdit") || page->inherits("QStackedWidget") ||
+                             page->inherits("QTabWidget"))) {
+                    page = nullptr;
+                }
+            }
+            if (!page || page == currentPage || !page->isHidden() || !widget->isVisibleTo(page)) continue;
+            if (choice) return std::nullopt;
+            choice = widget;
+        }
+        if (choice) {
+            auto value = read(choice);
+            if (value && !value->trimmed().isEmpty()) return value;
+        }
+        break;
+    }
+    return std::nullopt;
 }
 
 static int nextSpecimenBoundary(QTextBoundaryFinder &boundaries, const QString &text) {
@@ -2877,7 +2915,7 @@ void FontListCanvas::paintSpecimen(QPainter &p, const DisplayRow &row, const QRe
     ui.setPointSize(10);
     p.setFont(ui);
     const QFontMetrics meta(ui);
-    const QString badge = !sample.fontFound ? trUi("未检查", "Unchecked") : sample.missing.isEmpty() ? QString() :
+    const QString badge = !sample.fontFound ? trUi("未安装", "Missing font") : sample.missing.isEmpty() ? QString() :
                          trUi("缺 %1 字", "Missing %1").arg(sample.missing.size());
     const int badgeW = badge.isEmpty() ? 0 : meta.horizontalAdvance(badge) + 12;
     const QRect caption(area.left(), area.top() + 29, std::max(1, area.width() - badgeW), 19);
@@ -2890,7 +2928,7 @@ void FontListCanvas::paintSpecimen(QPainter &p, const DisplayRow &row, const QRe
     if (!sample.fontFound) {
         p.setPen(QColor(0xB8, 0xB8, 0xC4));
         p.drawText(QRect(area.left(), area.top() + 4, area.width(), 25), Qt::AlignVCenter,
-                   trUi("当前字体无法试字", "This font cannot be previewed"));
+                   trUi("系统未安装此字体，无法试字", "Font not installed; preview unavailable"));
         return;
     }
     const QColor color = highlighted ? QColor(0xFF, 0xFF, 0xFF) : QColor(0xE1, 0xE1, 0xE8);
