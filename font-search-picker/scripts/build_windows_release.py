@@ -18,8 +18,10 @@ SRC_PROXY = BASE / "src" / "win_version_proxy.cpp"
 SRC_PROXY_DEF = BASE / "src" / "win_version_proxy.def"
 SRC_INSTALLER = BASE / "src" / "win_installer_gui.cpp"
 SRC_MANIFEST = BASE / "src" / "win_installer_gui.manifest"
+SRC_APP_ICON = BASE / "assets" / "dirty-fish-avatar.ico"
+SRC_AVATAR = BASE / "assets" / "dirty-fish-logo-hd.png"
 BUILD_DIR = BASE / "build" / "win64"
-RELEASE_DEFAULT = "1.1.15"
+RELEASE_DEFAULT = "1.1.16"
 
 
 def run(command: list[str]) -> None:
@@ -119,10 +121,14 @@ def compile_resources(plugin: Path, proxy: Path) -> Path:
     rc_file = BUILD_DIR / "font_picker_installer.rc"
     rc_file.write_text(
         "#include <winres.h>\n"
+        "#define IDI_APP_ICON 100\n"
         "#define IDR_FONT_PICKER_DLL 101\n"
         "#define IDR_VERSION_PROXY_DLL 102\n"
+        "#define IDR_AVATAR_PNG 103\n"
+        f'IDI_APP_ICON ICON "{rc_path(SRC_APP_ICON)}"\n'
         f'IDR_FONT_PICKER_DLL RCDATA "{rc_path(plugin)}"\n'
         f'IDR_VERSION_PROXY_DLL RCDATA "{rc_path(proxy)}"\n'
+        f'IDR_AVATAR_PNG RCDATA "{rc_path(SRC_AVATAR)}"\n'
         f'1 24 "{rc_path(SRC_MANIFEST)}"\n',
         encoding="utf-8",
     )
@@ -140,6 +146,7 @@ def compile_installer(resources: Path, version_header: Path, version: str) -> Pa
             str(resources), f"/Fe:{output}", f"/Fo:{BUILD_DIR / 'win_installer_gui.obj'}",
             "/link", "/SUBSYSTEM:WINDOWS", "/MANIFEST:NO",
             "user32.lib", "gdi32.lib", "shell32.lib", "comctl32.lib", "advapi32.lib", "ole32.lib",
+            "gdiplus.lib", "dwmapi.lib", "uuid.lib",
         ]
     )
     return output
@@ -160,7 +167,7 @@ def usage_text(version: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default=None, help="release version, defaults to README or 1.1.12")
+    parser.add_argument("--version", default=None, help="release version, defaults to README or 1.1.16")
     args = parser.parse_args()
     version = args.version or detect_version()
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):

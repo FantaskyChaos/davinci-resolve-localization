@@ -13,15 +13,23 @@
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0601
 #endif
+#ifndef WM_DPICHANGED
+#define WM_DPICHANGED 0x02E0
+#endif
 
 #include <windows.h>
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <gdiplus.h>
+#include <objidl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <tlhelp32.h>
 #include <winreg.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cwchar>
 #include <initializer_list>
 #include <string>
@@ -34,13 +42,13 @@
 #endif
 
 #ifndef FONT_PICKER_VERSION
-#define FONT_PICKER_VERSION L"1.1.9"
+#define FONT_PICKER_VERSION L"1.1.16"
 #endif
 
 namespace {
 
 constexpr wchar_t kWindowClass[] = L"FontSearchPickerInstallerWindow";
-constexpr wchar_t kWindowTitle[] = L"脏鱼达芬奇字体选择器";
+constexpr wchar_t kWindowTitle[] = L"脏鱼达芬奇字体选择器 安装程序";
 constexpr wchar_t kDefaultResolveDir[] = L"C:\\Program Files\\Blackmagic Design\\DaVinci Resolve";
 constexpr wchar_t kPluginDir[] = L"DirtyFishPlugins";
 constexpr wchar_t kPluginName[] = L"FontSearchPicker.dll";
@@ -48,7 +56,12 @@ constexpr wchar_t kProxyName[] = L"version.dll";
 constexpr wchar_t kResolveName[] = L"Resolve.exe";
 constexpr int kResourcePlugin = 101;
 constexpr int kResourceProxy = 102;
+constexpr int kResourceAvatar = 103;
+constexpr int kResourceAppIcon = 100;
 constexpr UINT_PTR kStatusTimer = 1;
+constexpr int kBrowseControlId = 2002;
+constexpr int kInstallControlId = 2003;
+constexpr int kUninstallControlId = 2004;
 
 constexpr const wchar_t *kOtherPatches[] = {
     L"SplashCustomizer.dll",
@@ -59,11 +72,30 @@ constexpr const wchar_t *kOtherPatches[] = {
 
 HWND g_window = nullptr;
 HWND g_directoryEdit = nullptr;
-HWND g_statusLabel = nullptr;
 HWND g_browseButton = nullptr;
 HWND g_installButton = nullptr;
 HWND g_uninstallButton = nullptr;
 HFONT g_font = nullptr;
+HBRUSH g_editBrush = nullptr;
+HICON g_iconLarge = nullptr;
+HICON g_iconSmall = nullptr;
+UINT g_dpi = 96;
+HWND g_hoverButton = nullptr;
+Gdiplus::Bitmap *g_avatar = nullptr;
+IStream *g_avatarStream = nullptr;
+ULONG_PTR g_gdiplusToken = 0;
+
+enum class StatusKind { Installed, Ready, Running, Missing };
+StatusKind g_statusKind = StatusKind::Missing;
+std::wstring g_statusMessage;
+
+int scale(int value) {
+    return MulDiv(value, static_cast<int>(g_dpi), 96);
+}
+
+float scaleFloat(float value) {
+    return value * static_cast<float>(g_dpi) / 96.0f;
+}
 
 std::wstring joinPath(const std::wstring &dir, const wchar_t *name) {
     if (dir.empty()) return std::wstring(name);
@@ -293,25 +325,22 @@ std::wstring selectedDirectory() {
     return trimPath(std::wstring(buffer, length > 0 ? length : 0));
 }
 
-void setStatus(const std::wstring &text) {
-    if (g_statusLabel) SetWindowTextW(g_statusLabel, text.c_str());
-}
-
-std::wstring statusText(const std::wstring &dir) {
-    if (!validResolveDirectory(dir)) {
-        return L"状态：未找到 Resolve.exe，请选择达芬奇安装目录。";
-    }
-    const bool installed = fileExists(joinPath(joinPath(dir, kPluginDir), kPluginName)) ||
-                           fileExists(joinPath(dir, kPluginName));
-    const bool proxy = fileExists(joinPath(dir, kProxyName));
-    std::wstring status = installed ? L"状态：已安装" : L"状态：未安装";
-    status += proxy ? L"，共享组件已存在" : L"，共享组件未安装";
-    status += resolveIsRunning() ? L"。检测到 Resolve.exe 正在运行。" : L"。Resolve.exe 当前未运行。";
-    return status;
-}
-
 void updateStatus() {
-    if (g_directoryEdit) setStatus(statusText(selectedDirectory()));
+    if (!g_directoryEdit) return;
+    const std::wstring dir = selectedDirectory();
+    if (!validResolveDirectory(dir)) {
+        g_statusKind = StatusKind::Missing;
+        g_statusMessage = L"未找到 Resolve.exe，请选择达芬奇安装目录";
+    } else if (resolveIsRunning()) {
+        g_statusKind = StatusKind::Running;
+        g_statusMessage = L"检测到 Resolve.exe 正在运行，请关闭后再操作";
+    } else {
+        const bool installed = fileExists(joinPath(joinPath(dir, kPluginDir), kPluginName)) ||
+                               fileExists(joinPath(dir, kPluginName));
+        g_statusKind = installed ? StatusKind::Installed : StatusKind::Ready;
+        g_statusMessage = installed ? L"已安装 · Resolve.exe 当前未运行" : L"目录有效 · 尚未安装";
+    }
+    if (g_window) InvalidateRect(g_window, nullptr, FALSE);
 }
 
 void showOperationError(int code, bool interactive) {
@@ -324,6 +353,37 @@ void showOperationError(int code, bool interactive) {
 }
 
 void browseForDirectory() {
+    bool uninitialize = false;
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (SUCCEEDED(initialized)) uninitialize = true;
+    if (SUCCEEDED(initialized) || initialized == RPC_E_CHANGED_MODE) {
+        IFileOpenDialog *dialog = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&dialog)))) {
+            DWORD options = 0;
+            if (SUCCEEDED(dialog->GetOptions(&options))) {
+                dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+            }
+            dialog->SetTitle(L"请选择包含 Resolve.exe 的达芬奇安装目录");
+            if (SUCCEEDED(dialog->Show(g_window))) {
+                IShellItem *item = nullptr;
+                if (SUCCEEDED(dialog->GetResult(&item))) {
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                        SetWindowTextW(g_directoryEdit, path);
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+            }
+            dialog->Release();
+            if (uninitialize) CoUninitialize();
+            updateStatus();
+            return;
+        }
+    }
+    if (uninitialize) CoUninitialize();
+
     BROWSEINFOW info{};
     info.hwndOwner = g_window;
     info.lpszTitle = L"请选择包含 Resolve.exe 的达芬奇安装目录";
@@ -354,46 +414,366 @@ void setControlFont(HWND control) {
     if (control && g_font) SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(g_font), TRUE);
 }
 
+void updateControlFont() {
+    HFONT newFont = CreateFontW(-scale(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    if (!newFont) return;
+    HFONT oldFont = g_font;
+    g_font = newFont;
+    setControlFont(g_directoryEdit);
+    if (oldFont) DeleteObject(oldFont);
+}
+
+void loadAvatarResource() {
+    HRSRC resource = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(kResourceAvatar), RT_RCDATA);
+    if (!resource) return;
+    HGLOBAL loaded = LoadResource(GetModuleHandleW(nullptr), resource);
+    const DWORD size = SizeofResource(GetModuleHandleW(nullptr), resource);
+    const void *source = loaded ? LockResource(loaded) : nullptr;
+    if (!source || size == 0) return;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, size);
+    if (!memory) return;
+    void *destination = GlobalLock(memory);
+    if (!destination) {
+        GlobalFree(memory);
+        return;
+    }
+    memcpy(destination, source, size);
+    GlobalUnlock(memory);
+    if (FAILED(CreateStreamOnHGlobal(memory, TRUE, &g_avatarStream))) {
+        GlobalFree(memory);
+        return;
+    }
+    g_avatar = Gdiplus::Bitmap::FromStream(g_avatarStream, FALSE);
+    if (g_avatar && g_avatar->GetLastStatus() != Gdiplus::Ok) {
+        delete g_avatar;
+        g_avatar = nullptr;
+    }
+}
+
+void addRoundedRect(Gdiplus::GraphicsPath &path, const Gdiplus::RectF &rect, float radius) {
+    const float diameter = std::min(radius * 2.0f, std::min(rect.Width, rect.Height));
+    if (diameter <= 0.0f) {
+        path.AddRectangle(rect);
+        return;
+    }
+    path.AddArc(rect.X, rect.Y, diameter, diameter, 180.0f, 90.0f);
+    path.AddArc(rect.GetRight() - diameter, rect.Y, diameter, diameter, 270.0f, 90.0f);
+    path.AddArc(rect.GetRight() - diameter, rect.GetBottom() - diameter, diameter, diameter, 0.0f, 90.0f);
+    path.AddArc(rect.X, rect.GetBottom() - diameter, diameter, diameter, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
+void drawRounded(Gdiplus::Graphics &graphics, const Gdiplus::RectF &rect, float radius,
+                 const Gdiplus::Color &fillColor, const Gdiplus::Color &borderColor,
+                 float borderWidth = 1.0f) {
+    Gdiplus::GraphicsPath path;
+    addRoundedRect(path, rect, radius);
+    Gdiplus::SolidBrush fill(fillColor);
+    graphics.FillPath(&fill, &path);
+    if (borderWidth > 0.0f) {
+        Gdiplus::Pen border(borderColor, borderWidth);
+        graphics.DrawPath(&border, &path);
+    }
+}
+
+void drawText(Gdiplus::Graphics &graphics, const std::wstring &text, float x, float y,
+              float width, float height, float size, const Gdiplus::Color &color,
+              bool bold = false, Gdiplus::StringAlignment alignment = Gdiplus::StringAlignmentNear) {
+    Gdiplus::FontFamily family(L"Microsoft YaHei UI");
+    Gdiplus::Font font(&family, size, bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
+                       Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush brush(color);
+    Gdiplus::StringFormat format;
+    format.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    format.SetAlignment(alignment);
+    format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    graphics.DrawString(text.c_str(), -1, &font, Gdiplus::RectF(x, y, width, height), &format, &brush);
+}
+
+Gdiplus::Color statusFill() {
+    switch (g_statusKind) {
+    case StatusKind::Installed: return Gdiplus::Color(255, 31, 38, 35);
+    case StatusKind::Ready: return Gdiplus::Color(255, 30, 35, 43);
+    case StatusKind::Running: return Gdiplus::Color(255, 42, 36, 27);
+    case StatusKind::Missing: return Gdiplus::Color(255, 43, 31, 33);
+    }
+    return Gdiplus::Color(255, 43, 31, 33);
+}
+
+Gdiplus::Color statusBorder() {
+    switch (g_statusKind) {
+    case StatusKind::Installed: return Gdiplus::Color(255, 45, 70, 59);
+    case StatusKind::Ready: return Gdiplus::Color(255, 49, 61, 82);
+    case StatusKind::Running: return Gdiplus::Color(255, 82, 66, 40);
+    case StatusKind::Missing: return Gdiplus::Color(255, 86, 50, 55);
+    }
+    return Gdiplus::Color(255, 86, 50, 55);
+}
+
+Gdiplus::Color statusDot() {
+    switch (g_statusKind) {
+    case StatusKind::Installed: return Gdiplus::Color(255, 62, 180, 137);
+    case StatusKind::Ready: return Gdiplus::Color(255, 74, 144, 226);
+    case StatusKind::Running: return Gdiplus::Color(255, 229, 169, 59);
+    case StatusKind::Missing: return Gdiplus::Color(255, 224, 90, 71);
+    }
+    return Gdiplus::Color(255, 224, 90, 71);
+}
+
+Gdiplus::Color statusTextColor() {
+    switch (g_statusKind) {
+    case StatusKind::Installed: return Gdiplus::Color(255, 205, 236, 224);
+    case StatusKind::Ready: return Gdiplus::Color(255, 210, 224, 244);
+    case StatusKind::Running: return Gdiplus::Color(255, 244, 223, 184);
+    case StatusKind::Missing: return Gdiplus::Color(255, 245, 204, 199);
+    }
+    return Gdiplus::Color(255, 245, 204, 199);
+}
+
+void drawMainWindow(HDC target, const RECT &client) {
+    const int width = client.right - client.left;
+    const int height = client.bottom - client.top;
+    HDC memory = CreateCompatibleDC(target);
+    HBITMAP bitmap = CreateCompatibleBitmap(target, std::max(1, width), std::max(1, height));
+    if (!memory || !bitmap) {
+        if (bitmap) DeleteObject(bitmap);
+        if (memory) DeleteDC(memory);
+        Gdiplus::Graphics graphics(target);
+        graphics.Clear(Gdiplus::Color(255, 24, 24, 28));
+        return;
+    }
+    HGDIOBJ oldBitmap = SelectObject(memory, bitmap);
+    {
+        Gdiplus::Graphics graphics(memory);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        graphics.Clear(Gdiplus::Color(255, 24, 24, 28));
+
+        const float margin = static_cast<float>(scale(22));
+        const float avatarSize = static_cast<float>(scale(46));
+        const float avatarX = margin;
+        const float avatarY = static_cast<float>(scale(17));
+        if (g_avatar) {
+            Gdiplus::GraphicsPath clip;
+            const Gdiplus::RectF avatarRect(avatarX, avatarY, avatarSize, avatarSize);
+            addRoundedRect(clip, avatarRect, static_cast<float>(scale(10)));
+            graphics.SetClip(&clip);
+            graphics.DrawImage(g_avatar, avatarRect);
+            graphics.ResetClip();
+            Gdiplus::Pen avatarBorder(Gdiplus::Color(255, 60, 60, 72), static_cast<float>(scale(1)));
+            graphics.DrawPath(&avatarBorder, &clip);
+        }
+
+        const float badgeWidth = static_cast<float>(scale(135));
+        const float badgeHeight = static_cast<float>(scale(28));
+        const float badgeX = static_cast<float>(width) - margin - badgeWidth;
+        const float badgeY = static_cast<float>(scale(22));
+        drawRounded(graphics, Gdiplus::RectF(badgeX, badgeY, badgeWidth, badgeHeight),
+                    static_cast<float>(scale(14)), Gdiplus::Color(255, 37, 37, 45),
+                    Gdiplus::Color(255, 58, 58, 70), static_cast<float>(scale(1)));
+        drawText(graphics, std::wstring(L"v") + FONT_PICKER_VERSION + L" · Win x64",
+                 badgeX + static_cast<float>(scale(6)), badgeY, badgeWidth - static_cast<float>(scale(12)),
+                 badgeHeight, static_cast<float>(scale(11)), Gdiplus::Color(255, 210, 210, 222), false,
+                 Gdiplus::StringAlignmentCenter);
+
+        const float textX = avatarX + avatarSize + static_cast<float>(scale(14));
+        const float textWidth = badgeX - textX - static_cast<float>(scale(10));
+        drawText(graphics, L"脏鱼达芬奇字体选择器", textX, static_cast<float>(scale(15)), textWidth,
+                 static_cast<float>(scale(30)), static_cast<float>(scale(19)),
+                 Gdiplus::Color(255, 245, 245, 250), true);
+        drawText(graphics, L"即点即搜 · Tab 字幕试字 · 自定义多组 · 自由换主题色",
+                 textX, static_cast<float>(scale(43)), textWidth, static_cast<float>(scale(22)),
+                 static_cast<float>(scale(12)), Gdiplus::Color(255, 142, 142, 158));
+
+        const float statusY = static_cast<float>(scale(82));
+        const float statusHeight = static_cast<float>(scale(38));
+        drawRounded(graphics, Gdiplus::RectF(margin, statusY, static_cast<float>(width) - margin * 2.0f,
+                                              statusHeight), static_cast<float>(scale(8)),
+                    statusFill(), statusBorder(), static_cast<float>(scale(1)));
+        Gdiplus::SolidBrush dot(statusDot());
+        const float dotSize = static_cast<float>(scale(8));
+        graphics.FillEllipse(&dot, margin + static_cast<float>(scale(14)),
+                             statusY + (statusHeight - dotSize) / 2.0f, dotSize, dotSize);
+        drawText(graphics, g_statusMessage, margin + static_cast<float>(scale(33)), statusY,
+                 static_cast<float>(width) - margin * 2.0f - static_cast<float>(scale(45)), statusHeight,
+                 static_cast<float>(scale(12)), statusTextColor());
+
+        const float cardY = static_cast<float>(scale(133));
+        const float cardHeight = static_cast<float>(scale(88));
+        drawRounded(graphics, Gdiplus::RectF(margin, cardY, static_cast<float>(width) - margin * 2.0f,
+                                              cardHeight), static_cast<float>(scale(8)),
+                    Gdiplus::Color(255, 33, 33, 39), Gdiplus::Color(255, 50, 50, 60),
+                    static_cast<float>(scale(1)));
+        drawText(graphics, L"DaVinci Resolve 安装目录", margin + static_cast<float>(scale(14)),
+                 cardY + static_cast<float>(scale(7)), static_cast<float>(scale(300)),
+                 static_cast<float>(scale(24)), static_cast<float>(scale(12)),
+                 Gdiplus::Color(255, 190, 190, 202), true);
+
+        const float editX = margin + static_cast<float>(scale(14));
+        const float editY = cardY + static_cast<float>(scale(38));
+        const float browseX = static_cast<float>(width) - margin - static_cast<float>(scale(80));
+        const float editWidth = browseX - static_cast<float>(scale(10)) - editX;
+        const float editHeight = static_cast<float>(scale(32));
+        drawRounded(graphics, Gdiplus::RectF(editX - static_cast<float>(scale(2)), editY - static_cast<float>(scale(1)),
+                                              editWidth + static_cast<float>(scale(4)), editHeight + static_cast<float>(scale(2))),
+                    static_cast<float>(scale(5)), Gdiplus::Color(255, 22, 22, 26),
+                    Gdiplus::Color(255, 58, 58, 70), static_cast<float>(scale(1)));
+
+        const float buttonY = static_cast<float>(height - scale(88));
+        const float buttonHeight = static_cast<float>(scale(40));
+        const float buttonGap = static_cast<float>(scale(12));
+        const float buttonWidth = static_cast<float>(width) - margin * 2.0f - buttonGap;
+        const float installWidth = buttonWidth * 0.58f;
+        const float uninstallWidth = buttonWidth - installWidth;
+        const float dividerY = static_cast<float>(height - scale(34));
+        Gdiplus::Pen divider(Gdiplus::Color(255, 40, 40, 48), static_cast<float>(scale(1)));
+        graphics.DrawLine(&divider, margin, dividerY, static_cast<float>(width) - margin, dividerY);
+        drawText(graphics, L"独立插件 · 装入 DirtyFishPlugins，与脏鱼汉化包互不冲突",
+                 margin, static_cast<float>(height - scale(28)), installWidth + buttonGap,
+                 static_cast<float>(scale(18)), scaleFloat(11.5f),
+                 Gdiplus::Color(255, 118, 118, 134));
+        drawText(graphics, L"单文件版 · 无需脚本", margin + installWidth + buttonGap,
+                 static_cast<float>(height - scale(28)), uninstallWidth,
+                 static_cast<float>(scale(18)), scaleFloat(11.5f),
+                 Gdiplus::Color(255, 118, 118, 134), false, Gdiplus::StringAlignmentFar);
+    }
+    BitBlt(target, 0, 0, width, height, memory, 0, 0, SRCCOPY);
+    SelectObject(memory, oldBitmap);
+    DeleteObject(bitmap);
+    DeleteDC(memory);
+}
+
+void drawButton(const DRAWITEMSTRUCT *item) {
+    if (!item || !item->hWndItem) return;
+    const bool primary = item->CtlID == kInstallControlId;
+    const bool browse = item->CtlID == kBrowseControlId;
+    const bool disabled = (item->itemState & ODS_DISABLED) != 0;
+    const bool pressed = (item->itemState & ODS_SELECTED) != 0;
+    const bool hovered = g_hoverButton == item->hwndItem;
+    Gdiplus::Graphics graphics(item->hDC);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    Gdiplus::Color fill(255, 38, 38, 46), edge(255, 60, 60, 72), foreground(255, 212, 212, 224);
+    if (primary) {
+        fill = disabled ? Gdiplus::Color(255, 80, 52, 49)
+                        : pressed ? Gdiplus::Color(255, 200, 77, 60)
+                                  : hovered ? Gdiplus::Color(255, 235, 107, 89)
+                                            : Gdiplus::Color(255, 224, 90, 71);
+        edge = fill;
+        foreground = disabled ? Gdiplus::Color(255, 170, 154, 151) : Gdiplus::Color(255, 255, 255, 255);
+    } else {
+        fill = disabled ? Gdiplus::Color(255, 35, 35, 41)
+                        : pressed ? Gdiplus::Color(255, 43, 43, 52)
+                                  : hovered ? Gdiplus::Color(255, 48, 48, 58)
+                                            : Gdiplus::Color(255, 38, 38, 46);
+        edge = Gdiplus::Color(255, 60, 60, 72);
+        if (disabled) foreground = Gdiplus::Color(255, 120, 120, 132);
+    }
+    const float width = static_cast<float>(item->rcItem.right - item->rcItem.left - 1);
+    const float height = static_cast<float>(item->rcItem.bottom - item->rcItem.top - 1);
+    drawRounded(graphics, Gdiplus::RectF(0.5f, 0.5f, width, height), static_cast<float>(scale(7)),
+                fill, edge, static_cast<float>(scale(1)));
+    const wchar_t *label = primary ? L"一键安装 / 更新" : (browse ? L"浏览…" : L"卸载还原");
+    drawText(graphics, label, 0.0f, 0.0f, width, height, static_cast<float>(scale(primary ? 14 : 13)),
+             foreground, primary || browse, Gdiplus::StringAlignmentCenter);
+}
+
+LRESULT CALLBACK buttonSubclassProc(HWND control, UINT message, WPARAM wParam, LPARAM lParam,
+                                    UINT_PTR subclassId, DWORD_PTR referenceData) {
+    (void)subclassId;
+    (void)referenceData;
+    if (message == WM_MOUSEMOVE) {
+        if (g_hoverButton != control) {
+            g_hoverButton = control;
+            InvalidateRect(control, nullptr, FALSE);
+        }
+        TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, control, 0};
+        TrackMouseEvent(&tracking);
+    } else if (message == WM_MOUSELEAVE) {
+        if (g_hoverButton == control) {
+            g_hoverButton = nullptr;
+            InvalidateRect(control, nullptr, FALSE);
+        }
+    } else if (message == WM_SETCURSOR && LOWORD(lParam) == HTCLIENT) {
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return TRUE;
+    } else if (message == WM_NCDESTROY) {
+        if (g_hoverButton == control) g_hoverButton = nullptr;
+        RemoveWindowSubclass(control, buttonSubclassProc, 1);
+    }
+    return DefSubclassProc(control, message, wParam, lParam);
+}
+
+void setupButton(HWND button) {
+    if (button) SetWindowSubclass(button, buttonSubclassProc, 1, 0);
+}
+
 void layoutControls(int width, int height) {
-    const int margin = 18;
-    const int editY = 68;
-    const int buttonY = std::max(125, height - 62);
-    if (g_directoryEdit) SetWindowPos(g_directoryEdit, nullptr, margin, editY, std::max(120, width - 132), 28, SWP_NOZORDER);
-    if (g_browseButton) SetWindowPos(g_browseButton, nullptr, width - 100, editY, 82, 28, SWP_NOZORDER);
-    if (g_statusLabel) SetWindowPos(g_statusLabel, nullptr, margin, 105, width - margin * 2, 24, SWP_NOZORDER);
-    if (g_installButton) SetWindowPos(g_installButton, nullptr, margin, buttonY, 150, 34, SWP_NOZORDER);
-    if (g_uninstallButton) SetWindowPos(g_uninstallButton, nullptr, margin + 162, buttonY, 150, 34, SWP_NOZORDER);
+    const int margin = scale(22);
+    const int cardY = scale(133);
+    const int editX = margin + scale(14);
+    const int editY = cardY + scale(38);
+    const int browseX = width - margin - scale(80);
+    const int editWidth = browseX - scale(10) - editX;
+    const int editHeight = scale(32);
+    const int buttonY = height - scale(88);
+    const int buttonGap = scale(12);
+    const int buttonWidth = width - margin * 2 - buttonGap;
+    const int installWidth = static_cast<int>(buttonWidth * 0.58);
+    if (g_directoryEdit) SetWindowPos(g_directoryEdit, nullptr, editX, editY, std::max(scale(100), editWidth),
+                                      editHeight, SWP_NOZORDER);
+    if (g_browseButton) SetWindowPos(g_browseButton, nullptr, browseX, editY, scale(80), editHeight, SWP_NOZORDER);
+    if (g_installButton) SetWindowPos(g_installButton, nullptr, margin, buttonY, installWidth,
+                                      scale(40), SWP_NOZORDER);
+    if (g_uninstallButton) SetWindowPos(g_uninstallButton, nullptr, margin + installWidth + buttonGap,
+                                        buttonY, buttonWidth - installWidth, scale(40), SWP_NOZORDER);
 }
 
 LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_CREATE: {
         g_window = hwnd;
-        g_font = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-        HWND title = CreateWindowExW(0, L"STATIC", L"脏鱼达芬奇字体选择器",
-                                     WS_CHILD | WS_VISIBLE, 18, 16, 430, 28, hwnd, nullptr,
-                                     GetModuleHandleW(nullptr), nullptr);
-        HWND version = CreateWindowExW(0, L"STATIC", (std::wstring(L"版本 v") + FONT_PICKER_VERSION).c_str(),
-                                       WS_CHILD | WS_VISIBLE, 18, 42, 430, 20, hwnd, nullptr,
-                                       GetModuleHandleW(nullptr), nullptr);
-        g_directoryEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", findResolveDirectory().c_str(),
+        using GetDpiForWindowFn = UINT(WINAPI *)(HWND);
+        auto getDpi = reinterpret_cast<GetDpiForWindowFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow"));
+        if (getDpi) g_dpi = getDpi(hwnd);
+        if (g_dpi == 0) g_dpi = 96;
+        HINSTANCE instance = GetModuleHandleW(nullptr);
+        g_iconLarge = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(kResourceAppIcon), IMAGE_ICON,
+                                                     scale(32), scale(32),
+                                                     LR_DEFAULTCOLOR));
+        g_iconSmall = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(kResourceAppIcon), IMAGE_ICON,
+                                                     scale(16), scale(16),
+                                                     LR_DEFAULTCOLOR));
+        if (g_iconLarge) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(g_iconLarge));
+        if (g_iconSmall) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(g_iconSmall));
+        const BOOL dark = TRUE;
+        DwmSetWindowAttribute(hwnd, 20, &dark, sizeof(dark));
+        DwmSetWindowAttribute(hwnd, 19, &dark, sizeof(dark));
+
+        g_editBrush = CreateSolidBrush(RGB(22, 22, 26));
+        updateControlFont();
+        g_directoryEdit = CreateWindowExW(0, L"EDIT", findResolveDirectory().c_str(),
                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
-                                          18, 68, 320, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(2001)),
-                                          GetModuleHandleW(nullptr), nullptr);
-        g_browseButton = CreateWindowExW(0, L"BUTTON", L"浏览…", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                                         350, 68, 82, 28, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(2002)),
-                                         GetModuleHandleW(nullptr), nullptr);
-        g_statusLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
-                                        18, 105, 430, 24, hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
-        g_installButton = CreateWindowExW(0, L"BUTTON", L"一键安装 / 更新", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                                          18, 145, 150, 34, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(2003)),
-                                          GetModuleHandleW(nullptr), nullptr);
-        g_uninstallButton = CreateWindowExW(0, L"BUTTON", L"一键卸载还原", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-                                            180, 145, 150, 34, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(2004)),
-                                            GetModuleHandleW(nullptr), nullptr);
-        for (HWND control : {title, version, g_directoryEdit, g_browseButton, g_statusLabel, g_installButton, g_uninstallButton}) {
-            setControlFont(control);
-        }
+                                          0, 0, 1, 1, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(2001)),
+                                          instance, nullptr);
+        g_browseButton = CreateWindowExW(0, L"BUTTON", L"浏览…", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                         0, 0, 1, 1, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBrowseControlId)),
+                                         instance, nullptr);
+        g_installButton = CreateWindowExW(0, L"BUTTON", L"一键安装 / 更新", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                          0, 0, 1, 1, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kInstallControlId)),
+                                          instance, nullptr);
+        g_uninstallButton = CreateWindowExW(0, L"BUTTON", L"卸载还原", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
+                                            0, 0, 1, 1, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kUninstallControlId)),
+                                            instance, nullptr);
+        setControlFont(g_directoryEdit);
+        setupButton(g_browseButton);
+        setupButton(g_installButton);
+        setupButton(g_uninstallButton);
+        SendMessageW(g_directoryEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                     MAKELONG(scale(8), scale(6)));
+        loadAvatarResource();
         SetTimer(hwnd, kStatusTimer, 1000, nullptr);
         updateStatus();
         return 0;
@@ -401,15 +781,33 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case WM_SIZE:
         layoutControls(LOWORD(lParam), HIWORD(lParam));
         return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(hwnd, &paint);
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        drawMainWindow(dc, client);
+        EndPaint(hwnd, &paint);
+        return 0;
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_CTLCOLOREDIT:
+        SetTextColor(reinterpret_cast<HDC>(wParam), RGB(226, 226, 236));
+        SetBkColor(reinterpret_cast<HDC>(wParam), RGB(22, 22, 26));
+        return reinterpret_cast<LRESULT>(g_editBrush);
+    case WM_DRAWITEM:
+        drawButton(reinterpret_cast<const DRAWITEMSTRUCT *>(lParam));
+        return TRUE;
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
-        case 2002:
+        case kBrowseControlId:
             browseForDirectory();
             return 0;
-        case 2003:
+        case kInstallControlId:
             runInteractiveInstall(false);
             return 0;
-        case 2004:
+        case kUninstallControlId:
             runInteractiveInstall(true);
             return 0;
         case 2001:
@@ -422,10 +820,35 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case WM_TIMER:
         if (wParam == kStatusTimer) updateStatus();
         return 0;
+    case WM_DPICHANGED: {
+        g_dpi = HIWORD(wParam);
+        if (g_dpi == 0) g_dpi = 96;
+        const RECT *suggested = reinterpret_cast<const RECT *>(lParam);
+        SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
+                     suggested->right - suggested->left, suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        updateControlFont();
+        InvalidateRect(hwnd, nullptr, TRUE);
+        return 0;
+    }
     case WM_DESTROY:
         KillTimer(hwnd, kStatusTimer);
+        if (g_font) DeleteObject(g_font);
+        if (g_editBrush) DeleteObject(g_editBrush);
+        if (g_iconLarge) DestroyIcon(g_iconLarge);
+        if (g_iconSmall) DestroyIcon(g_iconSmall);
+        delete g_avatar;
+        g_avatar = nullptr;
+        if (g_avatarStream) g_avatarStream->Release();
+        g_avatarStream = nullptr;
         PostQuitMessage(0);
         return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lParam) == HTCLIENT) {
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            return TRUE;
+        }
+        break;
     default:
         break;
     }
@@ -449,6 +872,11 @@ int runVerify(const wchar_t *operation, const wchar_t *directory) {
 }
 
 int runGui(HINSTANCE instance, int showCommand) {
+    Gdiplus::GdiplusStartupInput gdiplusInput;
+    if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusInput, nullptr) != Gdiplus::Ok) return 1;
+    using GetDpiForSystemFn = UINT(WINAPI *)();
+    auto getDpi = reinterpret_cast<GetDpiForSystemFn>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForSystem"));
+    if (getDpi) g_dpi = getDpi();
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&controls);
     WNDCLASSEXW cls{sizeof(cls)};
@@ -456,14 +884,31 @@ int runGui(HINSTANCE instance, int showCommand) {
     cls.lpfnWndProc = windowProc;
     cls.lpszClassName = kWindowClass;
     cls.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
-    cls.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    if (!RegisterClassExW(&cls)) return 1;
+    cls.hbrBackground = nullptr;
+    if (!RegisterClassExW(&cls)) {
+        Gdiplus::GdiplusShutdown(g_gdiplusToken);
+        return 1;
+    }
     HWND window = CreateWindowExW(0, kWindowClass, kWindowTitle,
                                  WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                 CW_USEDEFAULT, CW_USEDEFAULT, 520, 225,
+                                 0, 0, scale(560), scale(365),
                                  nullptr, nullptr, instance, nullptr);
-    if (!window) return 1;
+    if (!window) {
+        UnregisterClassW(kWindowClass, instance);
+        Gdiplus::GdiplusShutdown(g_gdiplusToken);
+        return 1;
+    }
+    RECT windowRect{};
+    GetWindowRect(window, &windowRect);
+    MONITORINFO monitor{sizeof(monitor)};
+    const POINT primaryPoint{0, 0};
+    if (GetMonitorInfoW(MonitorFromPoint(primaryPoint, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
+        const int x = monitor.rcWork.left + ((monitor.rcWork.right - monitor.rcWork.left) -
+                      (windowRect.right - windowRect.left)) / 2;
+        const int y = monitor.rcWork.top + ((monitor.rcWork.bottom - monitor.rcWork.top) -
+                      (windowRect.bottom - windowRect.top)) / 2;
+        SetWindowPos(window, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     ShowWindow(window, showCommand);
     UpdateWindow(window);
     MSG message{};
@@ -471,7 +916,10 @@ int runGui(HINSTANCE instance, int showCommand) {
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
-    return static_cast<int>(message.wParam);
+    const int exitCode = static_cast<int>(message.wParam);
+    UnregisterClassW(kWindowClass, instance);
+    Gdiplus::GdiplusShutdown(g_gdiplusToken);
+    return exitCode;
 }
 
 } // namespace
