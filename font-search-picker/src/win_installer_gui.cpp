@@ -646,7 +646,7 @@ void drawMainWindow(HDC target, const RECT &client) {
 }
 
 void drawButton(const DRAWITEMSTRUCT *item) {
-    if (!item || !item->hWndItem) return;
+    if (!item || !item->hwndItem) return;
     const bool primary = item->CtlID == kInstallControlId;
     const bool browse = item->CtlID == kBrowseControlId;
     const bool disabled = (item->itemState & ODS_DISABLED) != 0;
