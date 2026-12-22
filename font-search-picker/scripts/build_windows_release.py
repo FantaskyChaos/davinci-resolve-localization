@@ -21,7 +21,7 @@ SRC_MANIFEST = BASE / "src" / "win_installer_gui.manifest"
 SRC_APP_ICON = BASE / "assets" / "dirty-fish-avatar.ico"
 SRC_AVATAR = BASE / "assets" / "dirty-fish-logo-hd.png"
 BUILD_DIR = BASE / "build" / "win64"
-RELEASE_DEFAULT = "1.1.16"
+RELEASE_DEFAULT = "1.1.17"
 
 
 def run(command: list[str]) -> None:
@@ -167,7 +167,7 @@ def usage_text(version: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default=None, help="release version, defaults to README or 1.1.16")
+    parser.add_argument("--version", default=None, help="release version, defaults to README or 1.1.17")
     args = parser.parse_args()
     version = args.version or detect_version()
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", version):

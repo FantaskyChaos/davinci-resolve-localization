@@ -5,7 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #ifndef FONT_PICKER_VERSION
-#define FONT_PICKER_VERSION "1.1.16"
+#define FONT_PICKER_VERSION "1.1.17"
 #endif
 
 static NSColor *rgbHex(uint32_t hex, CGFloat alpha = 1.0) {
@@ -377,6 +377,30 @@ static NSColor *rgbHex(uint32_t hex, CGFloat alpha = 1.0) {
                     ? @"脏鱼达芬奇字体选择器已安装或更新。重新打开 DaVinci Resolve 即可使用。\n\n提示：在弹窗内右键或顶部菜单「帮助 → 字体快速搜索」可随时换主题色、开关或管理分组。"
                     : @"脏鱼达芬奇字体选择器已完整卸载（未影响其他已安装的汉化/启动图补丁）。请重新打开 DaVinci Resolve。";
                 [ok runModal];
+            } else if ([output containsString:@"Operation not permitted"] || [output containsString:@"Errno 1"]) {
+                NSAlert *perm = [[NSAlert alloc] init];
+                perm.alertStyle = NSAlertStyleWarning;
+                perm.messageText = @"需要 macOS「App 管理」权限";
+                perm.informativeText = @"macOS 隐私保护拦截了对「应用程序」中 DaVinci Resolve.app 的修改。\n\n你可以选择：\n1. 点击「前往系统设置授权」，在「隐私与安全性 → App 管理」中开启本安装器开关后重试；\n2. 或直接点击「用终端快速完成」，借用系统终端输入开机密码立即完成操作。";
+                [perm addButtonWithTitle:@"用终端快速完成"];
+                [perm addButtonWithTitle:@"前往系统设置授权"];
+                [perm addButtonWithTitle:@"取消"];
+                NSModalResponse resp = [perm runModal];
+                if (resp == NSAlertFirstButtonReturn) {
+                    NSString *termScript = [NSString stringWithFormat:
+                        @"tell application \"Terminal\"\n"
+                        @"  activate\n"
+                        @"  do script \"clear && echo '=== 脏鱼达芬奇字体选择器（%@）===' && echo '请输入 Mac 开机密码（输入时不显示字符）并按回车：' && sudo %@\"\n"
+                        @"end tell",
+                        title, [self appleScriptEscape:shellCmd]];
+                    NSTask *t = [[NSTask alloc] init];
+                    t.launchPath = @"/usr/bin/osascript";
+                    t.arguments = @[@"-e", termScript];
+                    @try { [t launch]; } @catch (NSException *) {}
+                } else if (resp == NSAlertSecondButtonReturn) {
+                    NSURL *prefUrl = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"];
+                    [[NSWorkspace sharedWorkspace] openURL:prefUrl];
+                }
             } else if (![output containsString:@"-128"] && ![output containsString:@"User canceled"]) {
                 NSAlert *err = [[NSAlert alloc] init];
                 err.alertStyle = NSAlertStyleCritical;

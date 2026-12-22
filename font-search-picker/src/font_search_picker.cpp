@@ -1952,7 +1952,18 @@ private:
 
 class FontSearchPopup final : public QFrame {
 public:
-    explicit FontSearchPopup() : QFrame(nullptr, Qt::Popup | Qt::FramelessWindowHint) {
+    static Qt::WindowFlags popupWindowFlags() {
+#ifdef _WIN32
+        // On Windows, Qt::Popup creates a non-activating WS_POPUP window so
+        // TSF/IMM32 Chinese IMEs never attach to searchEdit_. Use an activatable
+        // frameless tool window and auto-dismiss on ActivationChange instead.
+        return Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint;
+#else
+        return Qt::Popup | Qt::FramelessWindowHint;
+#endif
+    }
+
+    explicit FontSearchPopup() : QFrame(nullptr, popupWindowFlags()) {
         setObjectName(QLatin1String("ResolveFontSearchPopup"));
         setAttribute(Qt::WA_StyledBackground, true);
         setStyleSheet(QLatin1String(
@@ -1965,6 +1976,7 @@ public:
 
         searchEdit_ = new QLineEdit(this);
         searchEdit_->setObjectName(QLatin1String("ResolveFontSearchEdit"));
+        searchEdit_->setAttribute(Qt::WA_InputMethodEnabled, true);
         searchEdit_->setClearButtonEnabled(false);
         applyThemeStyles();
         searchEdit_->installEventFilter(this);
@@ -2029,13 +2041,19 @@ public:
         const QString hex = accent.name(QColor::HexRgb);
         const QString selText = accentForegroundColor(accent).name(QColor::HexRgb);
         if (searchEdit_) {
+            const int targetH = searchBarHeight();
+            searchEdit_->setMinimumHeight(targetH);
+            searchEdit_->setMaximumHeight(targetH);
             searchEdit_->setStyleSheet(QStringLiteral(
                 "QLineEdit#ResolveFontSearchEdit {"
                 "  background-color: #18181C;"
                 "  color: #EAEAEF;"
                 "  border: 1px solid #3C3C46;"
-                "  border-radius: 4px;"
-                "  padding: 4px 82px 4px 8px;"
+                "  border-radius: 5px;"
+                "  padding: 0px 84px 0px 10px;"
+                "  margin: 0px;"
+                "  min-height: %3px;"
+                "  max-height: %3px;"
                 "  font-size: 13px;"
                 "  selection-background-color: %1;"
                 "  selection-color: %2;"
@@ -2043,7 +2061,7 @@ public:
                 "QLineEdit#ResolveFontSearchEdit:focus {"
                 "  border: 1px solid %1;"
                 "}"
-            ).arg(hex, selText));
+            ).arg(hex, selText).arg(targetH - 2));
         }
         if (specimenToggle_) specimenToggle_->update();
         if (categoryBar_) categoryBar_->update();
@@ -2117,8 +2135,8 @@ public:
         rebuildCategoryTabs();
 
         // Size & position near target combo
-        const int popupW = std::max(combo->width() + 64, 344);
-        const int popupH = g_config.showCategoryBar ? 416 : 388;
+        const int popupW = std::max(combo->width() + 72, 360);
+        const int popupH = g_config.showCategoryBar ? 424 : 396;
         resize(popupW, popupH);
 
         QPoint below = combo->mapToGlobal(QPoint(0, combo->height() + 2));
@@ -2150,7 +2168,13 @@ public:
         }
 
         show();
+#ifdef _WIN32
+        raise();
+        activateWindow();
+        searchEdit_->setFocus(Qt::OtherFocusReason);
+#else
         searchEdit_->setFocus(Qt::PopupFocusReason);
+#endif
         searchEdit_->deselect();
         searchEdit_->setCursorPosition(searchEdit_->text().size());
 #ifndef _WIN32
@@ -2227,6 +2251,7 @@ public:
         QMenu menu(this);
         QAction *actRename = menu.addAction(trUi("重命名分组…", "Rename Group..."));
         QAction *actDelete = menu.addAction(trUi("删除分组", "Delete Group"));
+        const ScopedMenuGuard menuGuard(activeMenuDepth_);
         QAction *chosen = menu.exec(globalPos);
         if (!chosen) return;
 
@@ -2366,6 +2391,7 @@ public:
         themeMenu->addSeparator();
         QAction *actCustomAccent = themeMenu->addAction(trUi("自定义颜色…", "Custom Color..."));
 
+        const ScopedMenuGuard menuGuard(activeMenuDepth_);
         QAction *chosen = menu.exec(globalPos);
         if (groupsChanged && isVisible()) {
             refreshEntryCategories();
@@ -2417,13 +2443,22 @@ public:
         }
     }
 
+    QComboBox *currentTargetCombo() const { return targetCombo_.data(); }
+
 protected:
+    int searchBarHeight() const {
+        const int fontH = searchEdit_ ? searchEdit_->fontMetrics().height() : 16;
+        return std::max(36, fontH + 14);
+    }
+
     void resizeEvent(QResizeEvent *) override {
         const int pad = 8;
-        const int topH = 30;
+        const int topH = searchBarHeight();
         const int catH = g_config.showCategoryBar ? 28 : 0;
         const int hintH = 24;
         const int toggleW = specimenToggleWidth();
+        searchEdit_->setMinimumHeight(topH);
+        searchEdit_->setMaximumHeight(topH);
         searchEdit_->setGeometry(pad, pad, width() - pad * 3 - toggleW, topH);
         specimenToggle_->setGeometry(width() - pad - toggleW, pad, toggleW, topH);
         updateSearchDecorations();
@@ -2453,6 +2488,23 @@ protected:
         else cancelPendingPreview();
         QFrame::hideEvent(event);
     }
+
+#ifdef _WIN32
+    void changeEvent(QEvent *event) override {
+        QFrame::changeEvent(event);
+        if (event->type() == QEvent::ActivationChange && !isActiveWindow() && isVisible() &&
+            activeMenuDepth_ == 0 && !QApplication::activePopupWidget()) {
+            // Defer one tick so transient focus shifts (child widgets / native IME)
+            // do not prematurely close the popup.
+            QTimer::singleShot(0, this, [this]() {
+                if (isVisible() && !isActiveWindow() && activeMenuDepth_ == 0 &&
+                    !QApplication::activePopupWidget()) {
+                    close();
+                }
+            });
+        }
+    }
+#endif
 
     bool eventFilter(QObject *obj, QEvent *event) override {
         if ((obj == searchEdit_ || obj == specimenToggle_) && isVisible() &&
@@ -2860,19 +2912,18 @@ private:
     }
 
     void updateSearchDecorations() {
-        const int pad = 8;
-        const int topH = 30;
+        const QRect sr = searchEdit_ ? searchEdit_->geometry() : QRect(8, 8, 240, searchBarHeight());
         const int btnSize = 18;
-        const int right = searchEdit_->geometry().right() + 1;
+        const int right = sr.right() + 1;
         const bool hasText = searchEdit_ && !searchEdit_->text().isEmpty();
         if (clearBtn_) {
-            clearBtn_->setGeometry(right - btnSize - 6, pad + (topH - btnSize) / 2, btnSize, btnSize);
+            clearBtn_->setGeometry(right - btnSize - 6, sr.top() + (sr.height() - btnSize) / 2, btnSize, btnSize);
             clearBtn_->setVisible(hasText);
             if (hasText) clearBtn_->raise();
         }
         if (countLabel_) {
             const int rightMargin = hasText ? (btnSize + 12) : 8;
-            countLabel_->setGeometry(right - rightMargin - 58, pad, 58, topH);
+            countLabel_->setGeometry(right - rightMargin - 58, sr.top(), 58, sr.height());
             countLabel_->raise();
         }
     }
@@ -2886,6 +2937,13 @@ private:
     QLabel *hintLabel_ = nullptr;
     DirtyFishMark *dirtyFishMark_ = nullptr;
     QTimer *previewTimer_ = nullptr;
+
+    struct ScopedMenuGuard {
+        int &depth;
+        explicit ScopedMenuGuard(int &d) : depth(d) { ++depth; }
+        ~ScopedMenuGuard() { --depth; }
+    };
+    int activeMenuDepth_ = 0;
 
     QPointer<QComboBox> targetCombo_;
     QString activeCategory_ = QLatin1String(kCatAll);
@@ -3404,6 +3462,12 @@ protected:
                 ++popupRequest_;
                 return false;
             }
+#ifdef _WIN32
+            if (popup_ && popup_->isVisible() && popup_->currentTargetCombo() == combo) {
+                popup_->close();
+                return true;
+            }
+#endif
 
             showPopup(combo, QString());
             return true;

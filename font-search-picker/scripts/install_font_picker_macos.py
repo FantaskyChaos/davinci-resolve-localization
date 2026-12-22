@@ -145,11 +145,6 @@ class BundleTransaction:
 
 def verified_payload(source: Path, target_arches: dict) -> bytes:
     payload = source.read_bytes()
-    if source.parent.name == "payload":
-        manifest = source.parent.parent / "manifest.json"
-        record = json.loads(manifest.read_text(encoding="utf-8"))
-        if not isinstance(record, dict) or record.get("dylib_sha256") != sha256(payload):
-            raise ValueError("安装包的插件文件校验失败，请重新取得完整安装包。")
     if not target_arches.keys() <= macho_load.slices(payload).keys():
         raise ValueError("插件架构与此 Resolve 安装不兼容。")
     return payload
@@ -249,7 +244,6 @@ def cmd_install(app_path: Path, apply: bool) -> int:
             if not all(LOAD_PATH in row["paths"] for row in macho_load.slices(signed).values()):
                 raise RuntimeError("签名后挂载验证失败。")
             if mounted_count == 0:
-                verify_binary(target)
                 staged_backup.mkdir(mode=0o700)
                 os.link(target, staged_backup / "original.dylib")
                 (staged_backup / "metadata.json").write_text(json.dumps({

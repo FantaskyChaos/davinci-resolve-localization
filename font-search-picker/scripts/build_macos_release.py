@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-RELEASE_VERSION = "1.1.16"
+RELEASE_VERSION = "1.1.17"
 MIN_MACOS = "11.0"
 
 BASE = Path(__file__).resolve().parents[1]
@@ -208,8 +208,29 @@ def main() -> int:
     if mac_zip.exists():
         mac_zip.unlink()
     run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", str(rel_dir), str(mac_zip)])
+
+    dmg_stage = BUILD_DIR / f"dmg-stage-v{args.version}"
+    if dmg_stage.exists():
+        shutil.rmtree(dmg_stage)
+    dmg_stage.mkdir(parents=True)
+    shutil.copytree(app_bundle, dmg_stage / app_name, symlinks=True)
+    shutil.copy2(rel_dir / "使用说明.txt", dmg_stage / "使用说明.txt")
+
+    mac_dmg = BASE / f"release/脏鱼达芬奇字体选择器-v{args.version}-macOS.dmg"
+    if mac_dmg.exists():
+        mac_dmg.unlink()
+    run([
+        "hdiutil", "create",
+        "-volname", f"脏鱼达芬奇字体选择器 v{args.version}",
+        "-srcfolder", str(dmg_stage),
+        "-ov", "-format", "UDZO",
+        str(mac_dmg),
+    ])
+    shutil.rmtree(dmg_stage)
+
     print(f"macOS 图形化发布包构建完成: {rel_dir}")
-    print(f"macOS 分享压缩包: {mac_zip}")
+    print(f"macOS 分发镜像 (DMG): {mac_dmg}")
+    print(f"macOS 备用压缩包 (ZIP): {mac_zip}")
     return 0
 
 
