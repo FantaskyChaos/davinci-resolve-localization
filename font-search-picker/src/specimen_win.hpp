@@ -156,11 +156,43 @@ inline FontIndex makeIndex() {
         record.names.chineseName = firstChinese;
         record.names.chinese = !firstChinese.isEmpty();
         const int familyIndex = static_cast<int>(result.families.size());
-        for (const QString &name : record.names.allNames) {
-            const QString exactKey = lookupKey(name);
-            const QString looseKey = fuzzyKey(name);
+        auto indexAlias = [&](const QString &alias) {
+            if (alias.isEmpty()) return;
+            const QString exactKey = lookupKey(alias);
+            const QString looseKey = fuzzyKey(alias);
             if (!exactKey.isEmpty() && !result.exact.contains(exactKey)) result.exact.insert(exactKey, familyIndex);
             if (!looseKey.isEmpty() && !result.fuzzy.contains(looseKey)) result.fuzzy.insert(looseKey, familyIndex);
+        };
+        for (const QString &name : record.names.allNames) {
+            indexAlias(name);
+        }
+        // Also index Win32/GDI family names (e.g. "Open Sans Condensed"), preferred
+        // family names, and full font names from every face in the family so GDI-named
+        // and non-Regular-only families resolve cleanly.
+        const UINT32 fontCount = record.family->GetFontCount();
+        for (UINT32 f = 0; f < fontCount; ++f) {
+            ComPtr<IDWriteFont> face;
+            if (FAILED(record.family->GetFont(f, face.GetAddressOf())) || !face) continue;
+            for (const DWRITE_INFORMATIONAL_STRING_ID id : {
+                     DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES,
+                     DWRITE_INFORMATIONAL_STRING_PREFERRED_FAMILY_NAMES,
+                     DWRITE_INFORMATIONAL_STRING_FULL_NAME}) {
+                ComPtr<IDWriteLocalizedStrings> info;
+                BOOL exists = FALSE;
+                if (FAILED(face->GetInformationalStrings(id, info.GetAddressOf(), &exists)) || !exists || !info) {
+                    continue;
+                }
+                const UINT32 infoCount = info->GetCount();
+                for (UINT32 k = 0; k < infoCount; ++k) {
+                    const QString alias = fromDWriteString(info.Get(), k, false);
+                    if (alias.isEmpty()) continue;
+                    indexAlias(alias);
+                    if (id == DWRITE_INFORMATIONAL_STRING_WIN32_FAMILY_NAMES &&
+                        !record.names.allNames.contains(alias, Qt::CaseInsensitive)) {
+                        record.names.allNames.append(alias);
+                    }
+                }
+            }
         }
         result.families.push_back(std::move(record));
     }
@@ -186,15 +218,13 @@ inline const FamilyRecord *findFamily(const FontIndex &index, const QStringList 
     return nullptr;
 }
 
-inline const QStringList &qtFamilies() {
-    static const QStringList names = QFontDatabase().families();
-    return names;
-}
-
 inline QString qtFamilyFor(const QStringList &aliases) {
-    const auto &known = qtFamilies();
+    // Query QFontDatabase live so application-private fonts registered by DaVinci
+    // Resolve after DLL startup (such as Open Sans Condensed) are always found.
+    const QStringList known = QFontDatabase().families();
     for (const QString &alias : aliases) {
         const QString key = lookupKey(familyBase(alias));
+        if (key.isEmpty()) continue;
         for (const QString &family : known) {
             if (lookupKey(familyBase(family)) == key) return family;
         }
@@ -293,10 +323,15 @@ inline WindowsSpecimenResult buildWindowsSpecimen(const QString &source, const Q
     const auto &index = fontIndex();
     if (const FamilyRecord *record = findFamily(index, candidates)) {
         ComPtr<IDWriteFont> font;
-        if (SUCCEEDED(record->family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-                                                            DWRITE_FONT_STYLE_NORMAL, font.GetAddressOf())) && font) {
-            QString chosen = qtFamilyFor(record->names.allNames);
-            if (chosen.isEmpty()) chosen = qtFamilyFor(candidates);
+        if (FAILED(record->family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                        DWRITE_FONT_STYLE_NORMAL, font.GetAddressOf())) || !font) {
+            if (record->family->GetFontCount() > 0) {
+                record->family->GetFont(0, font.GetAddressOf());
+            }
+        }
+        if (font) {
+            QString chosen = qtFamilyFor(candidates);
+            if (chosen.isEmpty()) chosen = qtFamilyFor(record->names.allNames);
             if (chosen.isEmpty()) chosen = record->names.family;
             return shape(source, chosen, ui, [&font](uint cp) {
                 BOOL exists = FALSE;
@@ -306,15 +341,41 @@ inline WindowsSpecimenResult buildWindowsSpecimen(const QString &source, const Q
     }
 
     QString chosen = qtFamilyFor(candidates);
+    auto tryRawFont = [&](const QFont &f) -> QRawFont {
+        QFont probe = f;
+        probe.setStyleStrategy(QFont::NoFontMerging);
+        return QRawFont::fromFont(probe);
+    };
+
     QFont face = ui;
     face.setFamily(chosen.isEmpty() ? renderFamily : chosen);
-    face.setStyleStrategy(QFont::NoFontMerging);
-    const QRawFont raw = QRawFont::fromFont(face);
-    if (chosen.isEmpty() && (!raw.isValid() ||
-        lookupKey(raw.familyName()) == lookupKey(QFontInfo(ui).family()))) return {};
-    if (!raw.isValid()) return {};
-    return shape(source, chosen.isEmpty() ? raw.familyName() : chosen, ui,
-                 [&raw](uint cp) { return raw.supportsCharacter(cp); });
+    QRawFont raw = tryRawFont(face);
+    if (!raw.isValid() && !chosen.isEmpty()) {
+        // Families without a Regular weight (e.g. Open Sans Condensed: Light/Bold only)
+        // need an explicit installed style from QFontDatabase to resolve a valid QRawFont.
+        const QFontDatabase db;
+        const int ptSize = ui.pointSize() > 0 ? ui.pointSize() : 14;
+        for (const QString &style : db.styles(chosen)) {
+            raw = tryRawFont(db.font(chosen, style, ptSize));
+            if (raw.isValid()) break;
+        }
+    }
+    if (chosen.isEmpty()) {
+        if (!raw.isValid() || lookupKey(raw.familyName()) == lookupKey(QFontInfo(ui).family())) return {};
+        return shape(source, raw.familyName(), ui,
+                     [&raw](uint cp) { return raw.supportsCharacter(cp); });
+    }
+    if (raw.isValid()) {
+        return shape(source, chosen, ui, [&raw](uint cp) { return raw.supportsCharacter(cp); });
+    }
+    // The family is genuinely registered in Qt's QFontDatabase (for example a
+    // Resolve-private bundled font whose raw handle is unavailable). Render it
+    // directly instead of falsely reporting it as uninstalled.
+    WindowsSpecimenResult fallback;
+    fallback.fontFound = true;
+    fallback.renderFamily = chosen;
+    fallback.text = source;
+    return fallback;
 }
 
 } // namespace font_picker
