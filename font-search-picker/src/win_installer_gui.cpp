@@ -566,16 +566,16 @@ void drawMainWindow(HDC target, const RECT &client) {
             graphics.DrawPath(&avatarBorder, &clip);
         }
 
-        const float badgeWidth = static_cast<float>(scale(135));
-        const float badgeHeight = static_cast<float>(scale(28));
+        const float badgeWidth = static_cast<float>(scale(120));
+        const float badgeHeight = static_cast<float>(scale(26));
         const float badgeX = static_cast<float>(width) - margin - badgeWidth;
         const float badgeY = static_cast<float>(scale(22));
         drawRounded(graphics, Gdiplus::RectF(badgeX, badgeY, badgeWidth, badgeHeight),
-                    static_cast<float>(scale(14)), Gdiplus::Color(255, 37, 37, 45),
+                    static_cast<float>(scale(13)), Gdiplus::Color(255, 37, 37, 45),
                     Gdiplus::Color(255, 58, 58, 70), static_cast<float>(scale(1)));
         drawText(graphics, std::wstring(L"v") + FONT_PICKER_VERSION + L" · Win x64",
-                 badgeX + static_cast<float>(scale(6)), badgeY, badgeWidth - static_cast<float>(scale(12)),
-                 badgeHeight, static_cast<float>(scale(11)), Gdiplus::Color(255, 210, 210, 222), false,
+                 badgeX + static_cast<float>(scale(4)), badgeY, badgeWidth - static_cast<float>(scale(8)),
+                 badgeHeight, scaleFloat(11.0f), Gdiplus::Color(255, 210, 210, 222), false,
                  Gdiplus::StringAlignmentCenter);
 
         const float textX = avatarX + avatarSize + static_cast<float>(scale(14));
@@ -584,8 +584,8 @@ void drawMainWindow(HDC target, const RECT &client) {
                  static_cast<float>(scale(30)), static_cast<float>(scale(19)),
                  Gdiplus::Color(255, 245, 245, 250), true);
         drawText(graphics, L"即点即搜 · Tab 字幕试字 · 自定义多组 · 自由换主题色",
-                 textX, static_cast<float>(scale(43)), textWidth, static_cast<float>(scale(22)),
-                 static_cast<float>(scale(12)), Gdiplus::Color(255, 142, 142, 158));
+                 textX, static_cast<float>(scale(43)), textWidth + static_cast<float>(scale(24)), static_cast<float>(scale(22)),
+                 scaleFloat(11.5f), Gdiplus::Color(255, 142, 142, 158));
 
         const float statusY = static_cast<float>(scale(82));
         const float statusHeight = static_cast<float>(scale(38));
@@ -630,13 +630,15 @@ void drawMainWindow(HDC target, const RECT &client) {
         const float dividerY = static_cast<float>(height - scale(34));
         Gdiplus::Pen divider(Gdiplus::Color(255, 40, 40, 48), static_cast<float>(scale(1)));
         graphics.DrawLine(&divider, margin, dividerY, static_cast<float>(width) - margin, dividerY);
+        const float footerRightW = static_cast<float>(scale(130));
+        const float footerLeftW = static_cast<float>(width) - margin * 2.0f - footerRightW - static_cast<float>(scale(8));
         drawText(graphics, L"独立插件 · 装入 DirtyFishPlugins，与脏鱼汉化包互不冲突",
-                 margin, static_cast<float>(height - scale(28)), installWidth + buttonGap,
-                 static_cast<float>(scale(18)), scaleFloat(11.5f),
+                 margin, static_cast<float>(height - scale(28)), footerLeftW,
+                 static_cast<float>(scale(18)), scaleFloat(11.0f),
                  Gdiplus::Color(255, 118, 118, 134));
-        drawText(graphics, L"单文件版 · 无需脚本", margin + installWidth + buttonGap,
-                 static_cast<float>(height - scale(28)), uninstallWidth,
-                 static_cast<float>(scale(18)), scaleFloat(11.5f),
+        drawText(graphics, L"单文件版 · 无需脚本", static_cast<float>(width) - margin - footerRightW,
+                 static_cast<float>(height - scale(28)), footerRightW,
+                 static_cast<float>(scale(18)), scaleFloat(11.0f),
                  Gdiplus::Color(255, 118, 118, 134), false, Gdiplus::StringAlignmentFar);
     }
     BitBlt(target, 0, 0, width, height, memory, 0, 0, SRCCOPY);
@@ -655,6 +657,8 @@ void drawButton(const DRAWITEMSTRUCT *item) {
     Gdiplus::Graphics graphics(item->hDC);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    // Paint parent surface behind rounded corners so no white system background bleeds through.
+    graphics.Clear(browse ? Gdiplus::Color(255, 33, 33, 39) : Gdiplus::Color(255, 24, 24, 28));
     Gdiplus::Color fill(255, 38, 38, 46), edge(255, 60, 60, 72), foreground(255, 212, 212, 224);
     if (primary) {
         fill = disabled ? Gdiplus::Color(255, 80, 52, 49)
@@ -684,7 +688,9 @@ LRESULT CALLBACK buttonSubclassProc(HWND control, UINT message, WPARAM wParam, L
                                     UINT_PTR subclassId, DWORD_PTR referenceData) {
     (void)subclassId;
     (void)referenceData;
-    if (message == WM_MOUSEMOVE) {
+    if (message == WM_ERASEBKGND) {
+        return 1;
+    } else if (message == WM_MOUSEMOVE) {
         if (g_hoverButton != control) {
             g_hoverButton = control;
             InvalidateRect(control, nullptr, FALSE);
@@ -722,8 +728,10 @@ void layoutControls(int width, int height) {
     const int buttonGap = scale(12);
     const int buttonWidth = width - margin * 2 - buttonGap;
     const int installWidth = static_cast<int>(buttonWidth * 0.58);
-    if (g_directoryEdit) SetWindowPos(g_directoryEdit, nullptr, editX, editY, std::max(scale(100), editWidth),
-                                      editHeight, SWP_NOZORDER);
+    const int editInnerH = scale(20);
+    const int editInnerY = editY + std::max(0, (editHeight - editInnerH) / 2);
+    if (g_directoryEdit) SetWindowPos(g_directoryEdit, nullptr, editX, editInnerY, std::max(scale(100), editWidth),
+                                      editInnerH, SWP_NOZORDER);
     if (g_browseButton) SetWindowPos(g_browseButton, nullptr, browseX, editY, scale(80), editHeight, SWP_NOZORDER);
     if (g_installButton) SetWindowPos(g_installButton, nullptr, margin, buttonY, installWidth,
                                       scale(40), SWP_NOZORDER);
@@ -891,7 +899,7 @@ int runGui(HINSTANCE instance, int showCommand) {
     }
     HWND window = CreateWindowExW(0, kWindowClass, kWindowTitle,
                                  WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                 0, 0, scale(560), scale(365),
+                                 0, 0, scale(592), scale(365),
                                  nullptr, nullptr, instance, nullptr);
     if (!window) {
         UnregisterClassW(kWindowClass, instance);
