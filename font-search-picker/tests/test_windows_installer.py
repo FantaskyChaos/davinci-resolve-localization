@@ -58,17 +58,23 @@ def main() -> int:
             check=True,
             timeout=60,
         )
-        plugins = resolve_dir / "DirtyFishPlugins"
+        plugins = resolve_dir / "FantaSkyChaosPlugins"
+        legacy_plugins = resolve_dir / "DirtyFishPlugins"
         plugin = plugins / "FontSearchPicker.dll"
+        legacy_slot = legacy_plugins / "FontSearchPicker.dll"
         legacy = resolve_dir / "FontSearchPicker.dll"
         proxy = resolve_dir / "hid.dll"
         legacy_version = resolve_dir / "version.dll"
         legacy.write_bytes(b"legacy picker")
+        legacy_plugins.mkdir()
+        legacy_slot.write_bytes(b"old dirtyfish slot picker")
         legacy_version.write_bytes(b"old ResolveSharedVersionProxy binary")
         for _ in range(2):
             run(installer, "--verify-install", resolve_dir)
             assert plugin.is_file()
             assert not legacy.exists()
+            assert not legacy_slot.exists()
+            assert not legacy_plugins.exists()
             assert not legacy_version.exists()
             assert proxy.is_file()
 

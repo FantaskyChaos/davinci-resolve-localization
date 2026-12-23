@@ -1,8 +1,8 @@
 // Unified hid.dll proxy for DaVinci Resolve Windows x64.
 // Proxies System32\hid.dll (statically imported by Resolve.exe) and loads:
-//   1. Independent UI plugins in DirtyFishPlugins\*.dll (FontSearchPicker, SplashCustomizer, etc.)
+//   1. Independent UI plugins in FantaSkyChaosPlugins\*.dll (and legacy DirtyFishPlugins\*.dll)
 //   2. Coexisting localization modules beside Resolve.exe (ColorPage / Fairlight / MainUi)
-//   3. Legacy standalone DLLs beside Resolve.exe if not already loaded from DirtyFishPlugins\
+//   3. Legacy standalone DLLs beside Resolve.exe if not already loaded from plugin directories
 // Build x64 with /std:c++17 /utf-8 /EHsc /MT /LD plus generated win_hid_proxy_thunks.obj
 // and /DEF:win_hid_proxy.def.
 #ifndef _WIN32_WINNT
@@ -32,7 +32,7 @@ INIT_ONCE g_loaderOnce = INIT_ONCE_STATIC_INIT;
 std::atomic<bool> g_exiting{false};
 
 // Embedded marker for installer/coexistence identification.
-const char kUnifiedHidProxyMarker[] = "DirtyFishUnifiedHidProxy-v1";
+const char kUnifiedHidProxyMarker[] = "FantaSkyChaosUnifiedHidProxy-v1";
 
 struct FilenameLess {
     bool operator()(const std::wstring &a, const std::wstring &b) const {
@@ -119,13 +119,13 @@ DWORD WINAPI loadAllPlugins(LPVOID) {
         loadModuleWithSymbols((root + loc.file).c_str(), &sym, 1);
     }
 
-    // 2. Independent UI plugins in DirtyFishPlugins\*.dll.
+    // 2. Independent UI plugins in FantaSkyChaosPlugins\*.dll (plus legacy DirtyFishPlugins\*.dll).
     static const char *const kPluginSymbols[] = {
+        "FantaSkyChaosPluginInit",
         "DirtyFishPluginInit",
         "FontSearchPickerInit",
         "SplashCustomizerInit",
     };
-    const std::wstring pluginsDir = root + L"DirtyFishPlugins\\";
     std::set<std::wstring, FilenameLess> loaded;
     auto tryLoadPlugin = [&](const std::wstring &dir, const wchar_t *name) {
         if (g_exiting.load(std::memory_order_acquire)) return;
@@ -135,16 +135,22 @@ DWORD WINAPI loadAllPlugins(LPVOID) {
         }
     };
 
-    WIN32_FIND_DATAW entry{};
-    HANDLE search = FindFirstFileW((pluginsDir + L"*.dll").c_str(), &entry);
-    if (search != INVALID_HANDLE_VALUE) {
-        do {
-            if (g_exiting.load(std::memory_order_acquire)) break;
-            if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                tryLoadPlugin(pluginsDir, entry.cFileName);
-            }
-        } while (FindNextFileW(search, &entry));
-        FindClose(search);
+    const std::wstring pluginDirs[] = {
+        root + L"FantaSkyChaosPlugins\\",
+        root + L"DirtyFishPlugins\\",
+    };
+    for (const std::wstring &pluginsDir : pluginDirs) {
+        WIN32_FIND_DATAW entry{};
+        HANDLE search = FindFirstFileW((pluginsDir + L"*.dll").c_str(), &entry);
+        if (search != INVALID_HANDLE_VALUE) {
+            do {
+                if (g_exiting.load(std::memory_order_acquire)) break;
+                if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                    tryLoadPlugin(pluginsDir, entry.cFileName);
+                }
+            } while (FindNextFileW(search, &entry));
+            FindClose(search);
+        }
     }
 
     // 3. Legacy standalone DLLs beside Resolve.exe.

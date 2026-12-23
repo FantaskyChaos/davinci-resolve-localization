@@ -50,7 +50,8 @@ namespace {
 constexpr wchar_t kWindowClass[] = L"FontSearchPickerInstallerWindow";
 constexpr wchar_t kWindowTitle[] = L"脏鱼达芬奇字体选择器 安装程序";
 constexpr wchar_t kDefaultResolveDir[] = L"C:\\Program Files\\Blackmagic Design\\DaVinci Resolve";
-constexpr wchar_t kPluginDir[] = L"DirtyFishPlugins";
+constexpr wchar_t kPluginDir[] = L"FantaSkyChaosPlugins";
+constexpr wchar_t kLegacyPluginDir[] = L"DirtyFishPlugins";
 constexpr wchar_t kPluginName[] = L"FontSearchPicker.dll";
 constexpr wchar_t kProxyName[] = L"hid.dll";
 constexpr wchar_t kLegacyProxyName[] = L"version.dll";
@@ -257,18 +258,14 @@ bool removeIfPresent(const std::wstring &path) {
     return DeleteFileW(path.c_str()) != FALSE;
 }
 
-bool hasOtherPatch(const std::wstring &dir) {
-    for (const auto *name : kOtherPatches) {
-        if (fileExists(joinPath(dir, name))) return true;
-    }
+bool hasDllInDirectory(const std::wstring &dirPath) {
     WIN32_FIND_DATAW entry{};
-    const auto pattern = joinPath(joinPath(dir, kPluginDir), L"*.dll");
+    const auto pattern = joinPath(dirPath, L"*.dll");
     HANDLE search = FindFirstFileW(pattern.c_str(), &entry);
     if (search == INVALID_HANDLE_VALUE) {
         const DWORD error = GetLastError();
         return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
     }
-    // Keep the proxy if enumeration fails before we can confirm the slot is empty.
     do {
         if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
             FindClose(search);
@@ -278,6 +275,14 @@ bool hasOtherPatch(const std::wstring &dir) {
     const DWORD error = GetLastError();
     FindClose(search);
     return error != ERROR_NO_MORE_FILES;
+}
+
+bool hasOtherPatch(const std::wstring &dir) {
+    for (const auto *name : kOtherPatches) {
+        if (fileExists(joinPath(dir, name))) return true;
+    }
+    return hasDllInDirectory(joinPath(dir, kPluginDir)) ||
+           hasDllInDirectory(joinPath(dir, kLegacyPluginDir));
 }
 
 bool validResolveDirectory(const std::wstring &dir) {
@@ -321,6 +326,11 @@ int installFiles(const std::wstring &dir) {
         return 6;
     }
     if (!removeIfPresent(joinPath(dir, kPluginName))) return 5;
+    const auto legacyPluginDir = joinPath(dir, kLegacyPluginDir);
+    if (!removeIfPresent(joinPath(legacyPluginDir, kPluginName))) return 5;
+    if (directoryExists(legacyPluginDir) && !hasDllInDirectory(legacyPluginDir)) {
+        RemoveDirectoryW(legacyPluginDir.c_str());
+    }
     const std::wstring legacyProxyPath = joinPath(dir, kLegacyProxyName);
     if (fileExists(legacyProxyPath) && isOwnLegacyVersionProxy(legacyProxyPath)) {
         removeIfPresent(legacyProxyPath);
@@ -332,8 +342,13 @@ int uninstallFiles(const std::wstring &dir) {
     if (!validResolveDirectory(dir)) return 2;
     if (resolveIsRunning()) return 3;
     const auto pluginDir = joinPath(dir, kPluginDir);
+    const auto legacyPluginDir = joinPath(dir, kLegacyPluginDir);
     if (!removeIfPresent(joinPath(pluginDir, kPluginName)) ||
+        !removeIfPresent(joinPath(legacyPluginDir, kPluginName)) ||
         !removeIfPresent(joinPath(dir, kPluginName))) return 5;
+    if (directoryExists(legacyPluginDir) && !hasDllInDirectory(legacyPluginDir)) {
+        RemoveDirectoryW(legacyPluginDir.c_str());
+    }
     if (!hasOtherPatch(dir)) {
         if (!removeIfPresent(joinPath(dir, kProxyName))) return 6;
         RemoveDirectoryW(pluginDir.c_str());
@@ -362,6 +377,7 @@ void updateStatus() {
         g_statusMessage = L"检测到 Resolve.exe 正在运行，请关闭后再操作";
     } else {
         const bool installed = fileExists(joinPath(joinPath(dir, kPluginDir), kPluginName)) ||
+                               fileExists(joinPath(joinPath(dir, kLegacyPluginDir), kPluginName)) ||
                                fileExists(joinPath(dir, kPluginName));
         g_statusKind = installed ? StatusKind::Installed : StatusKind::Ready;
         g_statusMessage = installed ? L"已安装 · Resolve.exe 当前未运行" : L"目录有效 · 尚未安装";
@@ -658,7 +674,7 @@ void drawMainWindow(HDC target, const RECT &client) {
         graphics.DrawLine(&divider, margin, dividerY, static_cast<float>(width) - margin, dividerY);
         const float footerRightW = static_cast<float>(scale(130));
         const float footerLeftW = static_cast<float>(width) - margin * 2.0f - footerRightW - static_cast<float>(scale(8));
-        drawText(graphics, L"独立插件 · 装入 DirtyFishPlugins，与脏鱼汉化包互不冲突",
+        drawText(graphics, L"独立插件 · 装入 FantaSkyChaosPlugins，与脏鱼汉化包互不冲突",
                  margin, static_cast<float>(height - scale(28)), footerLeftW,
                  static_cast<float>(scale(18)), scaleFloat(11.0f),
                  Gdiplus::Color(255, 118, 118, 134));

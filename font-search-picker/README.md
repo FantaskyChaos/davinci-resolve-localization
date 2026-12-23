@@ -6,7 +6,7 @@
 
 ### v1.1.19
 
-Windows 版加载底座正式升级为 `Resolve.exe` 静态导入的统一 `hid.dll` 代理（与脏鱼汉化包共享同一加载底座并自动加载 `DirtyFishPlugins\*.dll` 及汉化模块），安装时自动清理旧版 `version.dll` 代理，彻底解决部分 Windows / 达芬奇 20 环境下 `version.dll` 被系统 `System32\VERSION.dll` 跳过导致装完无反应的问题；同时补齐原生字体下拉框弹出兜底拦截，点击右侧下拉箭头也能直接唤出插件搜索框不再卡顿。
+Windows 版加载底座正式升级为 `Resolve.exe` 静态导入的统一 `hid.dll` 代理（与脏鱼汉化包共享同一加载底座并自动加载 `FantaSkyChaosPlugins\*.dll` 及汉化模块），安装时自动清理旧版 `version.dll` 代理与旧目录，彻底解决部分 Windows / 达芬奇 20 环境下 `version.dll` 被系统 `System32\VERSION.dll` 跳过导致装完无反应的问题；同时补齐原生字体下拉框弹出兜底拦截，点击右侧下拉箭头也能直接唤出插件搜索框不再卡顿。
 
 ### v1.1.18
 

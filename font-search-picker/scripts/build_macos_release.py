@@ -142,7 +142,7 @@ def compile_universal_installer_app(app_bundle: Path, out_dylib: Path, version: 
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.dirtyfish.resolve.fontpicker.installer</string>
+    <string>com.fantaskychaos.resolve.fontpicker.installer</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>

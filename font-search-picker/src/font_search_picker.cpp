@@ -3881,6 +3881,10 @@ extern "C" __declspec(dllexport) void FontSearchPickerInit(void) {
     if (worker) CloseHandle(worker);
 }
 
+extern "C" __declspec(dllexport) void FantaSkyChaosPluginInit(void) {
+    FontSearchPickerInit();
+}
+
 extern "C" __declspec(dllexport) void DirtyFishPluginInit(void) {
     FontSearchPickerInit();
 }
