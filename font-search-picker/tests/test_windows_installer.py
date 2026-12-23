@@ -61,12 +61,15 @@ def main() -> int:
         plugins = resolve_dir / "DirtyFishPlugins"
         plugin = plugins / "FontSearchPicker.dll"
         legacy = resolve_dir / "FontSearchPicker.dll"
-        proxy = resolve_dir / "version.dll"
+        proxy = resolve_dir / "hid.dll"
+        legacy_version = resolve_dir / "version.dll"
         legacy.write_bytes(b"legacy picker")
+        legacy_version.write_bytes(b"old ResolveSharedVersionProxy binary")
         for _ in range(2):
             run(installer, "--verify-install", resolve_dir)
             assert plugin.is_file()
             assert not legacy.exists()
+            assert not legacy_version.exists()
             assert proxy.is_file()
 
         resolve_process = subprocess.Popen([str(resolve_dir / "Resolve.exe")])
@@ -97,6 +100,15 @@ def main() -> int:
         assert proxy.is_file()
 
         splash.unlink()
+        loc = resolve_dir / "MainUiLocalizer.dll"
+        loc.write_bytes(b"localization module")
+        run(installer, "--verify-install", resolve_dir)
+        run(installer, "--verify-uninstall", resolve_dir)
+        assert not plugin.exists()
+        assert loc.read_bytes() == b"localization module"
+        assert proxy.is_file()
+
+        loc.unlink()
         run(installer, "--verify-install", resolve_dir)
         run(installer, "--verify-uninstall", resolve_dir)
         assert not proxy.exists()

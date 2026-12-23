@@ -591,7 +591,7 @@ static bool isFontFamilyCombo(const QComboBox *combo) {
 
 static QComboBox *findOwningFontCombo(QObject *obj) {
     QObject *cur = obj;
-    for (int depth = 0; cur && depth < 4; ++depth, cur = cur->parent()) {
+    for (int depth = 0; cur && depth < 6; ++depth, cur = cur->parent()) {
         if (cur->inherits("QComboBox")) {
             auto *combo = static_cast<QComboBox *>(cur);
             if (isFontFamilyCombo(combo)) return combo;
@@ -3439,7 +3439,8 @@ protected:
         if (!g_config.enabled || isEnvDisabled()) return false;
 
         const QEvent::Type t = event->type();
-        if (t != QEvent::MouseButtonPress && t != QEvent::KeyPress) {
+        if (t != QEvent::MouseButtonPress && t != QEvent::MouseButtonDblClick &&
+            t != QEvent::KeyPress && t != QEvent::Show) {
             return false;
         }
 
@@ -3448,11 +3449,28 @@ protected:
             return false;
         }
 
+        // Catch any native QComboBox dropdown container about to show (for example
+        // when clicking the right-hand arrow sub-control) unless Alt/Option was held.
+        if (t == QEvent::Show) {
+            auto *w = qobject_cast<QWidget *>(obj);
+            if (w && (w->windowFlags() & Qt::WindowType_Mask) == Qt::Popup) {
+                QComboBox *combo = findOwningFontCombo(w->parent());
+                if (combo && combo != nativeCombo_.data() &&
+                    !(QApplication::keyboardModifiers() & Qt::AltModifier)) {
+                    w->hide();
+                    combo->hidePopup();
+                    showPopup(combo, QString());
+                    return true;
+                }
+            }
+            return false;
+        }
+
         // A native dropdown remains in charge until its popup closes, even
         // after the user releases Option. Its view can be a child of the combo.
         if (hostPopupIsActive() || isNativeDropdownEvent(obj)) return false;
 
-        if (t == QEvent::MouseButtonPress) {
+        if (t == QEvent::MouseButtonPress || t == QEvent::MouseButtonDblClick) {
             auto *me = static_cast<QMouseEvent *>(event);
             if (me->button() != Qt::LeftButton) return false;
             QComboBox *combo = findOwningFontCombo(obj);

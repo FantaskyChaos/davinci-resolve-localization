@@ -42,7 +42,7 @@
 #endif
 
 #ifndef FONT_PICKER_VERSION
-#define FONT_PICKER_VERSION L"1.1.18"
+#define FONT_PICKER_VERSION L"1.1.19"
 #endif
 
 namespace {
@@ -52,7 +52,8 @@ constexpr wchar_t kWindowTitle[] = L"脏鱼达芬奇字体选择器 安装程序
 constexpr wchar_t kDefaultResolveDir[] = L"C:\\Program Files\\Blackmagic Design\\DaVinci Resolve";
 constexpr wchar_t kPluginDir[] = L"DirtyFishPlugins";
 constexpr wchar_t kPluginName[] = L"FontSearchPicker.dll";
-constexpr wchar_t kProxyName[] = L"version.dll";
+constexpr wchar_t kProxyName[] = L"hid.dll";
+constexpr wchar_t kLegacyProxyName[] = L"version.dll";
 constexpr wchar_t kResolveName[] = L"Resolve.exe";
 constexpr int kResourcePlugin = 101;
 constexpr int kResourceProxy = 102;
@@ -283,6 +284,23 @@ bool validResolveDirectory(const std::wstring &dir) {
     return directoryExists(dir) && fileExists(joinPath(dir, kResolveName));
 }
 
+bool isOwnLegacyVersionProxy(const std::wstring &path) {
+    std::vector<unsigned char> data;
+    if (!readFileBytes(path, data) || data.empty()) return false;
+    static constexpr const char *kMarkers[] = {
+        "ResolveSharedVersionProxy",
+        "ColorPageVersionProxyMarker",
+    };
+    for (const char *marker : kMarkers) {
+        const std::size_t len = std::strlen(marker);
+        auto it = std::search(data.begin(), data.end(),
+                              reinterpret_cast<const unsigned char *>(marker),
+                              reinterpret_cast<const unsigned char *>(marker) + len);
+        if (it != data.end()) return true;
+    }
+    return false;
+}
+
 int installFiles(const std::wstring &dir) {
     if (!validResolveDirectory(dir)) return 2;
     if (resolveIsRunning()) return 3;
@@ -303,6 +321,10 @@ int installFiles(const std::wstring &dir) {
         return 6;
     }
     if (!removeIfPresent(joinPath(dir, kPluginName))) return 5;
+    const std::wstring legacyProxyPath = joinPath(dir, kLegacyProxyName);
+    if (fileExists(legacyProxyPath) && isOwnLegacyVersionProxy(legacyProxyPath)) {
+        removeIfPresent(legacyProxyPath);
+    }
     return 0;
 }
 
@@ -315,6 +337,10 @@ int uninstallFiles(const std::wstring &dir) {
     if (!hasOtherPatch(dir)) {
         if (!removeIfPresent(joinPath(dir, kProxyName))) return 6;
         RemoveDirectoryW(pluginDir.c_str());
+        const std::wstring legacyProxyPath = joinPath(dir, kLegacyProxyName);
+        if (fileExists(legacyProxyPath) && isOwnLegacyVersionProxy(legacyProxyPath)) {
+            removeIfPresent(legacyProxyPath);
+        }
     }
     return 0;
 }

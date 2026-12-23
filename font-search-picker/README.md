@@ -4,6 +4,10 @@
 
 ## 核心特性
 
+### v1.1.19
+
+Windows 版加载底座正式升级为 `Resolve.exe` 静态导入的统一 `hid.dll` 代理（与脏鱼汉化包共享同一加载底座并自动加载 `DirtyFishPlugins\*.dll` 及汉化模块），安装时自动清理旧版 `version.dll` 代理，彻底解决部分 Windows / 达芬奇 20 环境下 `version.dll` 被系统 `System32\VERSION.dll` 跳过导致装完无反应的问题；同时补齐原生字体下拉框弹出兜底拦截，点击右侧下拉箭头也能直接唤出插件搜索框不再卡顿。
+
 ### v1.1.18
 
 增强 Windows 版达芬奇 19/20/21 全版本加载兼容性：共享底座 `version.dll` 改为进程启动即自动后台等待 `Qt5Widgets.dll` 就绪并加载 `DirtyFishPlugins\*.dll`，同时强化子目录 DLL 依赖搜索，彻底解决部分达芬奇 20 环境下因 `version.dll` 调用时机不同导致装后无反应的问题。

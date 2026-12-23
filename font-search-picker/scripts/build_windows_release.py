@@ -8,20 +8,21 @@ import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import zipfile
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 SRC_PLUGIN = BASE / "src" / "font_search_picker.cpp"
-SRC_PROXY = BASE / "src" / "win_version_proxy.cpp"
-SRC_PROXY_DEF = BASE / "src" / "win_version_proxy.def"
+SRC_PROXY = BASE / "src" / "win_hid_proxy.cpp"
 SRC_INSTALLER = BASE / "src" / "win_installer_gui.cpp"
 SRC_MANIFEST = BASE / "src" / "win_installer_gui.manifest"
 SRC_APP_ICON = BASE / "assets" / "dirty-fish-avatar.ico"
 SRC_AVATAR = BASE / "assets" / "dirty-fish-logo-hd.png"
 BUILD_DIR = BASE / "build" / "win64"
-RELEASE_DEFAULT = "1.1.18"
+RELEASE_DEFAULT = "1.1.19"
+EXPECTED_HID_EXPORTS = {"HidD_GetHidGuid", "HidD_GetAttributes", "HidP_GetCaps"}
 
 
 def run(command: list[str]) -> None:
@@ -101,13 +102,139 @@ def compile_plugin(qt_root: Path) -> Path:
     return output
 
 
+def read_pe_exports(data: bytes) -> list[str]:
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        raise ValueError("Invalid PE header")
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    if data[pe_off : pe_off + 4] != b"PE\0\0":
+        raise ValueError("Invalid PE signature")
+    num_sections = struct.unpack_from("<H", data, pe_off + 6)[0]
+    opt_size = struct.unpack_from("<H", data, pe_off + 20)[0]
+    opt_off = pe_off + 24
+    magic = struct.unpack_from("<H", data, opt_off)[0]
+    dd_off = opt_off + (112 if magic == 0x20B else 96)
+    export_rva, export_size = struct.unpack_from("<II", data, dd_off)
+    if export_rva == 0 or export_size == 0:
+        return []
+
+    sec_off = opt_off + opt_size
+    sections = []
+    for i in range(num_sections):
+        off = sec_off + i * 40
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", data, off + 8)
+        sections.append((vaddr, max(vsize, rsize), rptr))
+
+    def rva_to_off(rva: int) -> int:
+        for vaddr, span, rptr in sections:
+            if vaddr <= rva < vaddr + span:
+                return rptr + (rva - vaddr)
+        raise ValueError(f"RVA out of range: 0x{rva:x}")
+
+    exp_off = rva_to_off(export_rva)
+    num_names = struct.unpack_from("<I", data, exp_off + 24)[0]
+    names_rva = struct.unpack_from("<I", data, exp_off + 32)[0]
+    names_off = rva_to_off(names_rva)
+    exports: list[str] = []
+    for i in range(num_names):
+        name_rva = struct.unpack_from("<I", data, names_off + i * 4)[0]
+        off = rva_to_off(name_rva)
+        end = data.index(b"\0", off)
+        exports.append(data[off:end].decode("ascii"))
+    return sorted(set(exports))
+
+
+def generate_hid_proxy_sources(build_dir: Path, system_hid_path: Path | None = None) -> list[str]:
+    build_dir.mkdir(parents=True, exist_ok=True)
+    if system_hid_path is None:
+        sys_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+        system_hid_path = sys_root / "System32" / "hid.dll"
+    exports = read_pe_exports(system_hid_path.read_bytes())
+    missing = EXPECTED_HID_EXPORTS - set(exports)
+    if missing:
+        raise ValueError(f"System hid.dll missing expected exports: {sorted(missing)}")
+
+    hpp_lines = [
+        "// Generated from System32\\hid.dll; do not edit.",
+        "#pragma once",
+        f"inline constexpr int kHidExportCount = {len(exports)};",
+        "inline constexpr const char *const kHidExportNames[kHidExportCount] = {",
+        *[f'    "{name}",' for name in exports],
+        "};",
+        "",
+    ]
+    (build_dir / "win_hid_proxy_exports.generated.hpp").write_text("\n".join(hpp_lines), encoding="utf-8")
+
+    asm_lines = [
+        "EXTERN g_hidExports : QWORD",
+        "EXTERN resolveHidExport : PROC",
+        "",
+        ".code",
+        "",
+        "resolve_and_jump PROC",
+        "    sub rsp, 136",
+        "    movdqa xmmword ptr [rsp+32], xmm0",
+        "    movdqa xmmword ptr [rsp+48], xmm1",
+        "    movdqa xmmword ptr [rsp+64], xmm2",
+        "    movdqa xmmword ptr [rsp+80], xmm3",
+        "    mov qword ptr [rsp+96], rcx",
+        "    mov qword ptr [rsp+104], rdx",
+        "    mov qword ptr [rsp+112], r8",
+        "    mov qword ptr [rsp+120], r9",
+        "    mov ecx, eax",
+        "    call resolveHidExport",
+        "    mov rcx, qword ptr [rsp+96]",
+        "    mov rdx, qword ptr [rsp+104]",
+        "    mov r8, qword ptr [rsp+112]",
+        "    mov r9, qword ptr [rsp+120]",
+        "    movdqa xmm0, xmmword ptr [rsp+32]",
+        "    movdqa xmm1, xmmword ptr [rsp+48]",
+        "    movdqa xmm2, xmmword ptr [rsp+64]",
+        "    movdqa xmm3, xmmword ptr [rsp+80]",
+        "    add rsp, 136",
+        "    test rax, rax",
+        "    jz short fail_ret",
+        "    jmp rax",
+        "fail_ret:",
+        "    xor eax, eax",
+        "    ret",
+        "resolve_and_jump ENDP",
+        "",
+    ]
+    for idx, _name in enumerate(exports):
+        asm_lines.extend([
+            f"PUBLIC Proxy_{idx}",
+            f"Proxy_{idx} PROC",
+            f"    mov rax, qword ptr [g_hidExports + {idx * 8}]",
+            "    test rax, rax",
+            "    jnz short @f",
+            f"    mov eax, {idx}",
+            "    jmp resolve_and_jump",
+            "@@:",
+            "    jmp rax",
+            f"Proxy_{idx} ENDP",
+            "",
+        ])
+    asm_lines.extend(["END", ""])
+    (build_dir / "win_hid_proxy_thunks.asm").write_text("\n".join(asm_lines), encoding="utf-8")
+
+    def_lines = ["LIBRARY hid", "EXPORTS"] + [f"    {name} = Proxy_{idx}" for idx, name in enumerate(exports)] + [""]
+    (build_dir / "win_hid_proxy.def").write_text("\n".join(def_lines), encoding="utf-8")
+    return exports
+
+
 def compile_proxy() -> Path:
-    output = BUILD_DIR / "version.dll"
+    generate_hid_proxy_sources(BUILD_DIR)
+    thunks_obj = BUILD_DIR / "win_hid_proxy_thunks.obj"
+    run(["ml64", "/nologo", "/c", f"/Fo{thunks_obj}", str(BUILD_DIR / "win_hid_proxy_thunks.asm")])
+    output = BUILD_DIR / "hid.dll"
     run(
         [
             "cl", "/nologo", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT", "/LD",
-            str(SRC_PROXY), f"/Fe:{output}", f"/Fo:{BUILD_DIR / 'win_version_proxy.obj'}",
-            "/link", f"/DEF:{SRC_PROXY_DEF}",
+            "/DUNICODE", "/D_UNICODE", "/DWIN32_LEAN_AND_MEAN", "/DNOMINMAX",
+            f"/I{BUILD_DIR}",
+            str(SRC_PROXY), str(thunks_obj),
+            f"/Fe:{output}", f"/Fo:{BUILD_DIR / 'win_hid_proxy.obj'}",
+            "/link", "/MACHINE:X64", f"/DEF:{BUILD_DIR / 'win_hid_proxy.def'}", "kernel32.lib",
         ]
     )
     return output
