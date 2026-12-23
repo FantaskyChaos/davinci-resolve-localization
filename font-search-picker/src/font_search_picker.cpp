@@ -3580,8 +3580,25 @@ private:
                 }
                 helpMenu->setProperty("_resolveFontSearchPickerAttached", true);
 
-                helpMenu->addSeparator();
-                QMenu *sub = helpMenu->addMenu(trUi("字体快速搜索", "Font Search Picker"));
+                QMenu *rootMenu = nullptr;
+                const QString rootTitle = QString::fromUtf8("脏鱼_FantaSkyChaos");
+                for (QAction *a : helpMenu->actions()) {
+                    if (!a || !a->menu()) continue;
+                    QMenu *m = a->menu();
+                    if (m->objectName() == QLatin1String("FantaSkyChaosRootMenu") ||
+                        m->property("_fsc_root_menu").toBool() ||
+                        m->title() == rootTitle) {
+                        rootMenu = m;
+                        break;
+                    }
+                }
+                if (!rootMenu) {
+                    helpMenu->addSeparator();
+                    rootMenu = helpMenu->addMenu(rootTitle);
+                    rootMenu->setObjectName(QLatin1String("FantaSkyChaosRootMenu"));
+                    rootMenu->setProperty("_fsc_root_menu", true);
+                }
+                QMenu *sub = rootMenu->addMenu(trUi("字体快速搜索", "Font Search Picker"));
 
                 QAction *actEnable = sub->addAction(trUi("启用字体快速搜索", "Enable Font Search Picker"));
                 actEnable->setCheckable(true);

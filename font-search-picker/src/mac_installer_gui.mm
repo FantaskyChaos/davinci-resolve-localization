@@ -5,7 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 
 #ifndef FONT_PICKER_VERSION
-#define FONT_PICKER_VERSION "1.1.17"
+#define FONT_PICKER_VERSION "1.1.19"
 #endif
 
 static NSColor *rgbHex(uint32_t hex, CGFloat alpha = 1.0) {
@@ -374,7 +374,7 @@ static NSColor *rgbHex(uint32_t hex, CGFloat alpha = 1.0) {
                     ? @"安装完成！"
                     : @"卸载还原完成！";
                 ok.informativeText = [action isEqualToString:@"install"]
-                    ? @"脏鱼达芬奇字体选择器已安装或更新。重新打开 DaVinci Resolve 即可使用。\n\n提示：在弹窗内右键或顶部菜单「帮助 → 字体快速搜索」可随时换主题色、开关或管理分组。"
+                    ? @"脏鱼达芬奇字体选择器已安装或更新。重新打开 DaVinci Resolve 即可使用。\n\n提示：在弹窗内右键或顶部菜单「帮助 → 脏鱼_FantaSkyChaos → 字体快速搜索」可随时换主题色、开关或管理分组。"
                     : @"脏鱼达芬奇字体选择器已完整卸载（未影响其他已安装的汉化/启动图补丁）。请重新打开 DaVinci Resolve。";
                 [ok runModal];
             } else if ([output containsString:@"Operation not permitted"] || [output containsString:@"Errno 1"]) {
