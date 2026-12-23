@@ -19,7 +19,7 @@ namespace {
 HMODULE g_proxyModule = nullptr;
 INIT_ONCE g_systemOnce = INIT_ONCE_STATIC_INIT;
 INIT_ONCE g_loaderOnce = INIT_ONCE_STATIC_INIT;
-std::atomic<bool> g_loaderScheduled{false};
+std::atomic<bool> g_exiting{false};
 
 enum ExportIndex {
     InfoA, InfoByHandle, InfoExA, InfoExW, SizeA, SizeExA, SizeExW, SizeW,
@@ -66,7 +66,13 @@ bool loadPlugin(const wchar_t *path) {
     DWORD previousMode = 0;
     const BOOL modeChanged = SetThreadErrorMode(
         GetThreadErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previousMode);
-    HMODULE plugin = LoadLibraryW(path);
+    HMODULE plugin = LoadLibraryExW(
+        path, nullptr,
+        LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+        LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!plugin) {
+        plugin = LoadLibraryW(path);
+    }
     if (modeChanged) SetThreadErrorMode(previousMode, nullptr);
     if (!plugin) return false;
 
@@ -82,7 +88,16 @@ bool loadPlugin(const wchar_t *path) {
 }
 
 DWORD WINAPI loadPlugins(LPVOID) {
-    Sleep(20);
+    // Wait until DaVinci Resolve loads Qt5Widgets.dll so plugins work reliably
+    // across Resolve 19 / 20 / 21 regardless of when version.dll is called.
+    const ULONGLONG deadline = GetTickCount64() + 45000ULL;
+    while (!g_exiting.load(std::memory_order_acquire) &&
+           GetModuleHandleW(L"Qt5Widgets.dll") == nullptr) {
+        if (GetTickCount64() >= deadline) return 0;
+        Sleep(50);
+    }
+    if (g_exiting.load(std::memory_order_acquire)) return 0;
+
     wchar_t dirPath[32768] = {};
     const DWORD length = GetModuleFileNameW(g_proxyModule, dirPath, ARRAYSIZE(dirPath));
     if (length == 0 || length >= ARRAYSIZE(dirPath)) return 0;
@@ -92,6 +107,7 @@ DWORD WINAPI loadPlugins(LPVOID) {
     const std::wstring plugins = root + L"DirtyFishPlugins\\";
     std::set<std::wstring, FilenameLess> loaded;
     auto tryLoad = [&](const std::wstring &dir, const wchar_t *name) {
+        if (g_exiting.load(std::memory_order_acquire)) return;
         if (!loaded.count(name) && loadPlugin((dir + name).c_str())) loaded.insert(name);
     };
 
@@ -99,6 +115,7 @@ DWORD WINAPI loadPlugins(LPVOID) {
     HANDLE search = FindFirstFileW((plugins + L"*.dll").c_str(), &entry);
     if (search != INVALID_HANDLE_VALUE) {
         do {
+            if (g_exiting.load(std::memory_order_acquire)) break;
             if (!(entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) tryLoad(plugins, entry.cFileName);
         } while (FindNextFileW(search, &entry));
         FindClose(search);
@@ -109,7 +126,6 @@ DWORD WINAPI loadPlugins(LPVOID) {
 }
 
 BOOL CALLBACK startLoader(PINIT_ONCE, PVOID, PVOID *) {
-    g_loaderScheduled.store(true, std::memory_order_release);
     wchar_t path[32768] = {};
     const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
     if (length == 0 || length >= ARRAYSIZE(path)) return TRUE;
@@ -129,10 +145,7 @@ template <typename Function>
 Function resolveExport(ExportIndex index) {
     const DWORD previousError = GetLastError();
     InitOnceExecuteOnce(&g_systemOnce, loadSystemVersion, nullptr, nullptr);
-    if (!g_loaderScheduled.load(std::memory_order_acquire) &&
-        GetModuleHandleW(L"Qt5Widgets.dll") != nullptr) {
-        InitOnceExecuteOnce(&g_loaderOnce, startLoader, nullptr, nullptr);
-    }
+    InitOnceExecuteOnce(&g_loaderOnce, startLoader, nullptr, nullptr);
     auto function = reinterpret_cast<Function>(g_exports[index]);
     SetLastError(function ? previousError : ERROR_PROC_NOT_FOUND);
     return function;
@@ -238,6 +251,11 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_proxyModule = module;
         DisableThreadLibraryCalls(module);
+        // Kick off background plugin loader immediately on attach; worker waits
+        // for Qt5Widgets.dll without blocking on loader lock.
+        InitOnceExecuteOnce(&g_loaderOnce, startLoader, nullptr, nullptr);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        g_exiting.store(true, std::memory_order_release);
     }
     return TRUE;
 }

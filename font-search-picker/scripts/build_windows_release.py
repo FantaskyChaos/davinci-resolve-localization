@@ -21,7 +21,7 @@ SRC_MANIFEST = BASE / "src" / "win_installer_gui.manifest"
 SRC_APP_ICON = BASE / "assets" / "dirty-fish-avatar.ico"
 SRC_AVATAR = BASE / "assets" / "dirty-fish-logo-hd.png"
 BUILD_DIR = BASE / "build" / "win64"
-RELEASE_DEFAULT = "1.1.17"
+RELEASE_DEFAULT = "1.1.18"
 
 
 def run(command: list[str]) -> None:

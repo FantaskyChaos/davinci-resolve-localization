@@ -42,7 +42,7 @@
 #endif
 
 #ifndef FONT_PICKER_VERSION
-#define FONT_PICKER_VERSION L"1.1.17"
+#define FONT_PICKER_VERSION L"1.1.18"
 #endif
 
 namespace {
