@@ -1,0 +1,63 @@
+name: Build Windows SplashCustomizer
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "splash-customizer/**"
+    tags:
+      - "splash-v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (leave empty to use script default)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: splash-customizer
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install Qt 5.15.2 MSVC x64
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "5.15.2"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_msvc2019_64"
+          cache: "true"
+
+      - name: Build Windows x64 binaries & release zip
+        shell: cmd
+        run: |
+          python scripts\build_windows_release.py
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SplashCustomizer-Windows-x64
+          path: |
+            splash-customizer/release/*-Windows-x64.zip
+            splash-customizer/release/*-Windows-x64.zip.sha256
+            splash-customizer/release/*/Windows-x64/manifest.json
+          if-no-files-found: error

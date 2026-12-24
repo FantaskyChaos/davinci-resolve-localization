@@ -4,17 +4,7 @@
 `Templates.drfx` 生成可复现的中文化包。工具只修改用户可见字符串和模板展示文件名，
 保留 Fusion 节点 ID、表达式、`SourceOp`、`FuID` 与技术资源路径。
 
-正式发行包统一命名为：
-
-```text
-Templates汉化版_【版本号】.drfx
-```
-
-例如 DaVinci Resolve 21.1.1 对应：`Templates汉化版_21.1.1.drfx`。
-
-项目固定只有两个发行包：纯汉化版 `Templates汉化版_版本号.drfx`，以及唯一的定制版
-`Templates汉化版_版本号_定制版.drfx`。完整规范见
-[PACKAGE_NAMING.md](PACKAGE_NAMING.md)。构建定制发行名时使用 `--edition custom`。
+正式发行命名已统一为**仅使用汉化包自身版本号、不嵌入 Resolve 宿主版本号**，且纯汉化线与定制线分开维护；完整规范见 [PACKAGE_NAMING.md](PACKAGE_NAMING.md)。官方模板纯汉化线当前在主项目 `ResolveFusionTemplate` 维护（最新统一升级至 `V2.29`，含纯中文版与中英文对照版），本目录及 `tools/resolve_template_localize.py` 保留早期 `21.0.4` 基线扫描与工具链。
 
 同名但不同类别的模板使用 `template_name_overrides.json` 按分类覆盖展示名，
 优先于全局词库。例如 Effects 的 `Digital Glitch` 为“数字故障”，Titles 的同名

@@ -3458,7 +3458,6 @@ protected:
                 if (combo && combo != nativeCombo_.data() &&
                     !(QApplication::keyboardModifiers() & Qt::AltModifier)) {
                     w->hide();
-                    combo->hidePopup();
                     showPopup(combo, QString());
                     return true;
                 }

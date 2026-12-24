@@ -2,7 +2,19 @@
   "version": "1.0.0",
   "source": "libBMDAudioPlugins.dylib (Qt Resource :/BMDAudioPlugins/*/Presets)",
   "plugin_count": 15,
-  "preset_count": 60,
+  "preset_count": 70,
+  "macro_presets": {
+    "Macro:Dialogue Matcher": "宏:对白匹配",
+    "Macro:AutoMix1": "宏:自动混音 1",
+    "Macro:De-Esser": "宏:去齿音",
+    "Macro:Limit": "宏:限幅",
+    "Macro:Limiter": "宏:限幅器",
+    "Macro:Impact": "宏:冲击力",
+    "Macro:Maximise": "宏:响度最大化",
+    "Macro:Multiband Compressor": "宏:多段压缩器",
+    "Macro:Reverb": "宏:混响",
+    "Macro:Stereo Width": "宏:立体声宽度"
+  },
   "plugins": {
     "BMDAudioIntelligence": {
       "Baseline": "基准"

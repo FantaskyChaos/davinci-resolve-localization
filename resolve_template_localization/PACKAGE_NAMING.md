@@ -1,46 +1,20 @@
 # 中文化模板包发行命名规范
 
-项目固定只有两个发行版本，不再按功能拆分多个定制包。
+所有汉化发行包统一以**汉化包自身的迭代版本号**命名，**不在包名中写入 DaVinci Resolve 宿主版本号**（如 `21.1.1`、`21.2` 等；兼容基线仅记录在 `metadata.json` / `包内校验.json` 中）。
 
-## 纯汉化版
+## 两条独立发行线
 
-只包含语言和显示层修改，例如模板名称、分类名称、Inspector 属性、说明文字和默认文字。
+### 1. 官方模板纯汉化线（主线）
 
-```text
-Templates汉化版_21.1.1.drfx
-```
+由主项目 `ResolveFusionTemplate` 维护，只包含语言、显示名称、排版与控件标签汉化；同一版本号同步提供两种命名形态：
 
-## 定制版
+- **纯中文命名版**：`Resolve-Fusion-Templates-V<版本号>.zh_CN.drfx`（例如 `Resolve-Fusion-Templates-V2.29.zh_CN.drfx`）
+- **中英文对照版（双语）**：`Resolve-Fusion-Templates-V<版本号>-Bilingual.zh_CN.drfx`（例如 `Resolve-Fusion-Templates-V2.29-Bilingual.zh_CN.drfx`）
 
-只有一个定制发行通道。在对应纯汉化版基础上，包含用户需求驱动的全部修改，例如音效、默认参数、资源和行为增强。
+### 2. 定制版 / 音效联动升级线（独立通道）
 
-```text
-Templates汉化版_21.1.1_定制版.drfx
-```
+由本工作区维护，作为独立增强通道演进（包含 SoundLink 音效联动、默认参数与行为增强等），不与纯汉化线共用版本序号，也不反向覆盖纯汉化版：
 
-## 继承关系
+- **定制版**：`Resolve-Fusion-Templates-Custom-V<定制版本号>.zh_CN.drfx`
 
-```text
-官方原始 Templates.drfx
-        ↓
-Templates汉化版_21.1.1.drfx
-        ↓
-Templates汉化版_21.1.1_定制版.drfx
-```
-
-定制版不能反向覆盖纯汉化版。两者使用同一个 Resolve 版本号，但分别记录 `edition`：
-
-```json
-{
-  "resolveVersion": "21.1.1",
-  "edition": "localized",
-  "packageName": "Templates汉化版_21.1.1.drfx"
-}
-```
-
-定制版仅将 `edition` 改为 `custom`，包名改为带 `_定制版` 的形式。Resolve 新版本发布时，两种包同步升级，例如：
-
-```text
-Templates汉化版_21.2.0.drfx
-Templates汉化版_21.2.0_定制版.drfx
-```
+> 注：历史目录 `dist/resolve-template-localization/21.0.4/` 与早期的 `Templates汉化版_21.1.1*.drfx` 为早期迁入快照，不再作为现行发行命名依据。
