@@ -1,13 +1,20 @@
-// DaVinci Resolve 固定字幕轨高度插件（SubtitleTrackLock v0.8.4）
+// DaVinci Resolve 固定字幕轨高度 & 关键帧托盘按比例联动插件（SubtitleTrackLock v0.9.0）
 // 核心逻辑：
-//   1. 【精准区分字幕分隔条 vs 音视频分隔条】
-//      - 仅当鼠标按下瞬间光标落在「字幕分隔条水平带（±18px）」内，才认定为用户调整字幕区高度并保存；
-//      - 拖动音视频分隔条、双时间线分隔条或监视器分隔条时，即使 Resolve 连带撑大字幕轨，松手后也立刻还原！
-//   2. 【零延迟 1 像素级左右对齐（消除调整时闪歪）】
-//      - 在右侧 SubtitleTracksView / viewport 收到 Paint/Resize 事件前同步完成 sceneRect 补偿，
-//        在画面绘制到屏幕前即把 +5px 漂移归零，彻底消除“先歪一下再弹齐”的闪烁；
-//   3. 【防撞墙死循环】新增 hitLimit 标记，触及 Resolve 内部极限时停止重复尝试。
-// 遵循 PLUGIN_ISOLATION_GUIDE.md：
+//   1. 【三分隔条精确识别 + 防未就位误抓】
+//      - 以 VideoTracksView + AudioTracksView 为时间线主干，精准匹配三根互异的分隔条：
+//        subSplitter（字幕/视频）、avSplitter（视频/音频）、kfSplitter（音频/关键帧托盘）；
+//      - 跳过未展开的初始假布局（viewH < 160 / width < 60）并在 scene 级轻量刷新中持续校验，
+//        彻底杜绝初始化时抓错 y=41 分隔条导致锁死 BACKOFF 的问题。
+//   2. 【关键帧托盘 <-> 音视频区全程按比例跟随（方案 B）】
+//      - 记住每条时间线的音视频比例 avRatio = videoH / (videoH + audioH)；
+//      - 仅首次初始化或用户亲自按住音视频分隔条（avSplitter）拖动时更新 avRatio，绝不被托盘挤压污染；
+//      - 上推/下拉关键帧托盘（实时 60Hz 随动 + 跳变熔断保护）或一键开关关键帧托盘时，
+//        视频轨和音频轨始终按 avRatio 同步伸缩铺满，绝不留底部大空白，同时字幕轨稳锁设定高度。
+//   3. 【精准区分用户拖拽意图 + 零延迟 1px 左右对齐 + 防撞墙死循环】
+//      - 分别识别字幕/音视频/关键帧托盘三根分隔条的鼠标按下意图，互不误伤；
+//      - 右侧 SubtitleTracksView 绘制前零延迟对齐 sceneRect，消除“先歪再齐”闪烁；
+//      - 触碰 Resolve 内部最小/最大极限立刻退避，零抽搐、零卡顿。
+// 遵循 PLUGIN_ISOLATION_GUIDE.md / resolve-plugin-dev：
 //   - 配置目录：~/Library/Application Support/ResolveSubtitleTrackLock/config.json
 //   - 禁用环境变量：RESOLVE_SUBTITLE_TRACK_LOCK_DISABLE=1
 //   - Qt 属性前缀：_df_subtitle_lock_*
@@ -23,6 +30,7 @@
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QList>
+#include <QtCore/QMetaMethod>
 #include <QtCore/QMetaObject>
 #include <QtCore/QObject>
 #include <QtCore/QPointF>
@@ -56,46 +64,100 @@ static constexpr int kMaxAllowedHeight = 320;
 static constexpr int kDefaultTargetHeight = 40;
 static constexpr int kScrollBarAlwaysOff = 1;
 static constexpr int kScrollBarAsNeeded = 0;
+static constexpr double kMinAvRatio = 0.10;
+static constexpr double kMaxAvRatio = 0.90;
 
 struct TrackedTimeline {
     QPointer<QGraphicsScene> scene;
     QPointer<QGraphicsView> view;
+
+    // 字幕区（可选）
     QPointer<QGraphicsObject> subProxy;
+    QPointer<QGraphicsObject> subControlsProxy;
     QPointer<QGraphicsObject> subSplitter;
     QPointer<QWidget> subTracksView;
     QPointer<QWidget> subControlsView;
 
+    // 音视频主干区（必选）
+    QPointer<QGraphicsObject> videoProxy;
+    QPointer<QWidget> videoTracksView;
+    QPointer<QGraphicsObject> audioProxy;
+    QPointer<QWidget> audioTracksView;
+    QPointer<QGraphicsObject> avSplitter;
+
+    // 关键帧托盘（可选）
+    QPointer<QGraphicsObject> kfSplitter;
+    QPointer<QGraphicsObject> kfTrayItem;
+
+    // 字幕轨高度锁定状态
     int lastSceneH = -1;
     bool settled = false;
     bool hitLimit = false;
     bool alignUnsupported = false;
-    bool draggingSplitter = false;
-    qreal dragStartH = -1.0;
+    bool liveAvSubFallback = false;
+
+    // 字幕轨垂直滚动位置快照（防止拖动其他分隔条引起字幕区临时撑大/收缩后 ST1 滚偏）
+    bool hasSubScrollSnap = false;
+    int snapSubRightV = 0;
+    bool snapSubRightAtBot = false;
+    bool snapSubRightAtTop = false;
+    int snapSubLeftV = 0;
+    bool snapSubLeftAtBot = false;
+    bool snapSubLeftAtTop = false;
+
+    // 关键帧托盘 <-> 音视频按比例联动状态
+    double avRatio = -1.0;
+    bool avSettled = true;
+    bool avHitLimit = false;
+    bool lastKfVisible = false;
+    qreal lastKfY = -1.0;
+    qreal lastTotalVA = -1.0;
+    bool liveKfFallback = false;
+
+    // 拖拽意图追踪
+    bool draggingSubSplitter = false;
+    bool draggingAvSplitter = false;
+    bool draggingKfSplitter = false;
+    qreal dragStartSubH = -1.0;
+    qreal dragStartAvY = -1.0;
+    qreal dragStartKfY = -1.0;
     int dragStartSceneH = -1;
 };
 
 static bool g_installed = false;
 static bool g_enabled = true;
+static bool g_linkKeyframeTray = true;
 static bool g_hideScrollBar = false;
 static bool g_menuInstalled = false;
 static bool g_leftButtonDown = false;
 static bool g_pluginAdjusting = false;
 static bool g_aligning = false;
 static bool g_finalizePending = false;
+static bool g_kfSyncQueued = false;
+static bool g_avSubSyncQueued = false;
 static int g_targetHeight = kDefaultTargetHeight;
 static int g_rescanTick = 0;
 
 static QElapsedTimer g_dragCooldown;
+static QElapsedTimer g_liveKfThrottle;
+static QElapsedTimer g_liveAvThrottle;
 static QList<TrackedTimeline> g_timelines;
 static QTimer *g_syncTimer = nullptr;
 static QObject *g_dragWatcher = nullptr;
 static QPointer<QAction> g_enableAction;
+static QPointer<QAction> g_linkKfAction;
 static QPointer<QAction> g_hideBarAction;
 static QPointer<QAction> g_currentInfoAction;
 static QPointer<QAction> g_preset40Action;
 static QPointer<QAction> g_preset52Action;
 static QPointer<QAction> g_preset72Action;
 static QPointer<QAction> g_preset96Action;
+
+// 前向声明
+static void adjustSubtitleHeight(TrackedTimeline &tl, int index, bool force);
+static void adjustAudioVideoRatio(TrackedTimeline &tl, int index, bool isLiveDrag, bool force);
+static void onKeyframeSplitterSignal(QPointer<QGraphicsScene> scPtr, bool visibilityToggle);
+static void onAvSplitterMovedSignal(QPointer<QGraphicsScene> scPtr);
 
 static QString configDirPath() {
     QString base = QDir::homePath() + "/Library/Application Support/ResolveSubtitleTrackLock";
@@ -115,111 +177,12 @@ static QString geomDumpPath() {
     return configDirPath() + "/geom_dump.log";
 }
 
-static void dumpViewGeom(QTextStream &out, const QString &tag, QWidget *w, QGraphicsObject *proxy) {
-    if (!w) {
-        out << "  " << tag << ": <null>\n";
-        return;
-    }
-    const QRect g = w->geometry();
-    out << "  " << tag << " cls=" << w->metaObject()->className()
-        << " name=\"" << w->objectName() << "\""
-        << " geom=(" << g.x() << "," << g.y() << " " << g.width() << "x" << g.height() << ")"
-        << " minH=" << w->minimumHeight()
-        << " hPol=" << w->property("horizontalScrollBarPolicy").toInt()
-        << " vPol=" << w->property("verticalScrollBarPolicy").toInt();
-    if (proxy) {
-        const QRectF pr = proxy->sceneBoundingRect();
-        out << " proxySceneRect=(" << pr.x() << "," << pr.y() << " " << pr.width() << "x" << pr.height() << ")";
-    }
-    out << "\n";
-    if (auto *gv = qobject_cast<QGraphicsView *>(w)) {
-        const QRectF sr = gv->sceneRect();
-        const QPointF topLeftScene = gv->mapToScene(0, 0);
-        const QPointF botLeftScene = gv->mapToScene(0, gv->viewport() ? gv->viewport()->height() : gv->height());
-        out << "    QGraphicsView sceneRect=(" << sr.x() << "," << sr.y() << " " << sr.width() << "x" << sr.height() << ")"
-            << " mapToScene(topY)=" << topLeftScene.y()
-            << " mapToScene(botY)=" << botLeftScene.y() << "\n";
-        if (QWidget *vp = gv->viewport()) {
-            const QRect vg = vp->geometry();
-            out << "    viewport name=\"" << vp->objectName() << "\""
-                << " geom=(" << vg.x() << "," << vg.y() << " " << vg.width() << "x" << vg.height() << ")\n";
-        }
-    }
-    const auto kids = w->findChildren<QWidget *>();
-    for (QWidget *k : kids) {
-        if (!QByteArray(k->metaObject()->className()).contains("ScrollBar")) continue;
-        const QRect kg = k->geometry();
-        out << "    ScrollBar cls=" << k->metaObject()->className()
-            << " geom=(" << kg.x() << "," << kg.y() << " " << kg.width() << "x" << kg.height() << ")"
-            << " vis=" << (k->isVisible() ? 1 : 0)
-            << " val=" << k->property("value").toInt()
-            << " min=" << k->property("minimum").toInt()
-            << " max=" << k->property("maximum").toInt()
-            << " page=" << k->property("pageStep").toInt() << "\n";
-    }
-}
-
-static void dumpAllTimelinesGeom(const QString &reason) {
-    QFile f(geomDumpPath());
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) return;
-    QTextStream out(&f);
-    out << "=== GEOM_DUMP [" << reason << "] "
-        << QDateTime::currentDateTime().toString("hh:mm:ss.zzz")
-        << " enabled=" << g_enabled << " hideScrollBar=" << g_hideScrollBar
-        << " targetHeight=" << g_targetHeight << " ===\n";
-
-    // 查找所有 SubtitleTrackControlsView 以便与每个 scene 精确配对
-    QList<QWidget *> ctrlWidgets;
-    for (QWidget *top : QApplication::topLevelWidgets()) {
-        if (!top) continue;
-        if (top->objectName() == "SubtitleTrackControlsView") ctrlWidgets.append(top);
-        for (QObject *obj : top->findChildren<QObject *>()) {
-            if (obj && obj->objectName() == "SubtitleTrackControlsView") {
-                if (auto *cw = qobject_cast<QWidget *>(obj)) ctrlWidgets.append(cw);
-            }
-        }
-    }
-
-    for (int i = 0; i < g_timelines.size(); ++i) {
-        const auto &tl = g_timelines[i];
-        out << "TL[" << i << "] scene=0x"
-            << QString::number(reinterpret_cast<quintptr>(tl.scene.data()), 16)
-            << " viewH=" << (tl.view ? tl.view->height() : -1) << "\n";
-        if (tl.subSplitter) {
-            const QRectF sp = tl.subSplitter->sceneBoundingRect();
-            out << "  subSplitter y=" << tl.subSplitter->y()
-                << " sceneRect=(" << sp.x() << "," << sp.y() << " " << sp.width() << "x" << sp.height() << ")\n";
-        }
-        dumpViewGeom(out, "RIGHT(SubtitleTracksView)", tl.subTracksView, tl.subProxy);
-
-        QWidget *matchedCtrl = nullptr;
-        QGraphicsObject *matchedCtrlProxy = nullptr;
-        if (tl.scene) {
-            const auto items = tl.scene->items();
-            for (QWidget *cw : ctrlWidgets) {
-                if (!cw) continue;
-                void *rawProxy = cw->graphicsProxyWidget();
-                if (!rawProxy) continue;
-                for (QGraphicsItem *it : items) {
-                    if (!it) continue;
-                    QGraphicsObject *go = it->toGraphicsObject();
-                    if (go && go == rawProxy) {
-                        matchedCtrl = cw;
-                        matchedCtrlProxy = go;
-                        break;
-                    }
-                }
-                if (matchedCtrl) break;
-            }
-        }
-        dumpViewGeom(out, "LEFT(SubtitleTrackControlsView)", matchedCtrl, matchedCtrlProxy);
-    }
-    out << "=== END ===\n";
-    out.flush();
-}
-
 static int clampHeight(int h) {
     return std::max(kMinAllowedHeight, std::min(kMaxAllowedHeight, h));
+}
+
+static double clampRatio(double r) {
+    return std::clamp(r, kMinAvRatio, kMaxAvRatio);
 }
 
 static void appendDebug(const QString &line) {
@@ -240,6 +203,9 @@ static void loadConfig() {
     if (obj.contains("enabled") && obj["enabled"].isBool()) {
         g_enabled = obj["enabled"].toBool();
     }
+    if (obj.contains("linkKeyframeTray") && obj["linkKeyframeTray"].isBool()) {
+        g_linkKeyframeTray = obj["linkKeyframeTray"].toBool();
+    }
     if (obj.contains("hideScrollBar") && obj["hideScrollBar"].isBool()) {
         g_hideScrollBar = obj["hideScrollBar"].toBool();
     }
@@ -251,13 +217,142 @@ static void loadConfig() {
 static void saveConfig() {
     QJsonObject obj;
     obj["enabled"] = g_enabled;
+    obj["linkKeyframeTray"] = g_linkKeyframeTray;
     obj["hideScrollBar"] = g_hideScrollBar;
     obj["targetHeight"] = g_targetHeight;
-    obj["version"] = "0.8.4";
+    obj["version"] = "0.9.2";
     QSaveFile sf(configFilePath());
     if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) return;
     sf.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
     sf.commit();
+}
+
+static void dumpSplitterLine(QTextStream &out, const QString &tag, QGraphicsObject *sp) {
+    if (!sp) {
+        out << "  " << tag << ": <null>\n";
+        return;
+    }
+    const QRectF r = sp->sceneBoundingRect();
+    out << "  " << tag << " ptr=0x" << QString::number(reinterpret_cast<quintptr>(sp), 16)
+        << " vis=" << (sp->isVisible() ? 1 : 0)
+        << " y=" << sp->y()
+        << " sceneRect=(" << r.x() << "," << r.y() << " " << r.width() << "x" << r.height() << ")\n";
+}
+
+static void dumpViewGeom(QTextStream &out, const QString &tag, QWidget *w, QGraphicsObject *proxy) {
+    if (!w) {
+        out << "  " << tag << ": <null>\n";
+        return;
+    }
+    const QRect g = w->geometry();
+    out << "  " << tag << " cls=" << w->metaObject()->className()
+        << " name=\"" << w->objectName() << "\""
+        << " vis=" << (w->isVisible() ? 1 : 0)
+        << " geom=(" << g.x() << "," << g.y() << " " << g.width() << "x" << g.height() << ")"
+        << " minH=" << w->minimumHeight()
+        << " hPol=" << w->property("horizontalScrollBarPolicy").toInt()
+        << " vPol=" << w->property("verticalScrollBarPolicy").toInt();
+    if (proxy) {
+        const QRectF pr = proxy->sceneBoundingRect();
+        out << " proxyVis=" << (proxy->isVisible() ? 1 : 0)
+            << " proxySceneRect=(" << pr.x() << "," << pr.y() << " " << pr.width() << "x" << pr.height() << ")";
+    }
+    out << "\n";
+    if (auto *gv = qobject_cast<QGraphicsView *>(w)) {
+        const QRectF sr = gv->sceneRect();
+        const QPointF topLeftScene = gv->mapToScene(0, 0);
+        const QPointF botLeftScene = gv->mapToScene(0, gv->viewport() ? gv->viewport()->height() : gv->height());
+        out << "    QGraphicsView sceneRect=(" << sr.x() << "," << sr.y() << " " << sr.width() << "x" << sr.height() << ")"
+            << " mapToScene(topY)=" << topLeftScene.y()
+            << " mapToScene(botY)=" << botLeftScene.y() << "\n";
+        if (QWidget *vp = gv->viewport()) {
+            const QRect vg = vp->geometry();
+            out << "    viewport name=\"" << vp->objectName() << "\""
+                << " geom=(" << vg.x() << "," << vg.y() << " " << vg.width() << "x" << vg.height() << ")\n";
+        }
+    }
+}
+
+static QString queryKeyframeTrayMethodInfo(QGraphicsScene *sc) {
+    if (!sc) return "<null>";
+    const QMetaObject *mo = sc->metaObject();
+    if (!mo) return "<no-mo>";
+    const int idx = mo->indexOfMethod("GetKeyframeTraySplitterHeight()");
+    if (idx < 0) return "<no-method>";
+    const QMetaMethod m = mo->method(idx);
+    const QByteArray retType = m.typeName();
+    if (retType == "int") {
+        int val = -1;
+        QMetaObject::invokeMethod(sc, "GetKeyframeTraySplitterHeight",
+                                  Qt::DirectConnection, Q_RETURN_ARG(int, val));
+        return QString("int:%1").arg(val);
+    }
+    if (retType == "double" || retType == "qreal") {
+        double val = -1.0;
+        QMetaObject::invokeMethod(sc, "GetKeyframeTraySplitterHeight",
+                                  Qt::DirectConnection, Q_RETURN_ARG(double, val));
+        return QString("double:%1").arg(val);
+    }
+    if (retType == "float") {
+        float val = -1.0f;
+        QMetaObject::invokeMethod(sc, "GetKeyframeTraySplitterHeight",
+                                  Qt::DirectConnection, Q_RETURN_ARG(float, val));
+        return QString("float:%1").arg(val);
+    }
+    return QString("retType=%1").arg(QString::fromUtf8(retType));
+}
+
+static void dumpAllTimelinesGeom(const QString &reason) {
+    QFile f(geomDumpPath());
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) return;
+    QTextStream out(&f);
+    out << "=== GEOM_DUMP [" << reason << "] "
+        << QDateTime::currentDateTime().toString("hh:mm:ss.zzz")
+        << " enabled=" << g_enabled << " linkKf=" << g_linkKeyframeTray
+        << " hideScrollBar=" << g_hideScrollBar
+        << " targetHeight=" << g_targetHeight << " ===\n";
+
+    for (int i = 0; i < g_timelines.size(); ++i) {
+        const auto &tl = g_timelines[i];
+        out << "TL[" << i << "] scene=0x"
+            << QString::number(reinterpret_cast<quintptr>(tl.scene.data()), 16)
+            << " viewH=" << (tl.view ? tl.view->height() : -1)
+            << " avRatio=" << QString::number(tl.avRatio, 'f', 3)
+            << " liveKfFallback=" << (tl.liveKfFallback ? 1 : 0)
+            << " kfTrayMethod=" << queryKeyframeTrayMethodInfo(tl.scene) << "\n";
+        dumpSplitterLine(out, "subSplitter", tl.subSplitter);
+        dumpSplitterLine(out, "avSplitter ", tl.avSplitter);
+        dumpSplitterLine(out, "kfSplitter ", tl.kfSplitter);
+        if (tl.kfTrayItem) {
+            const QRectF kr = tl.kfTrayItem->sceneBoundingRect();
+            out << "  kfTrayItem cls=" << tl.kfTrayItem->metaObject()->className()
+                << " vis=" << (tl.kfTrayItem->isVisible() ? 1 : 0)
+                << " sceneRect=(" << kr.x() << "," << kr.y() << " " << kr.width() << "x" << kr.height() << ")\n";
+        }
+        dumpViewGeom(out, "SUB_RIGHT(SubtitleTracksView)", tl.subTracksView, tl.subProxy);
+        dumpViewGeom(out, "SUB_LEFT (SubtitleTrackControlsView)", tl.subControlsView, tl.subControlsProxy);
+        dumpViewGeom(out, "VIDEO    (VideoTracksView)", tl.videoTracksView, tl.videoProxy);
+        dumpViewGeom(out, "AUDIO    (AudioTracksView)", tl.audioTracksView, tl.audioProxy);
+
+        // 也列出场景内所有 SplitterHandle 方便核验是否有遗漏
+        if (tl.scene) {
+            int spIdx = 0;
+            for (QGraphicsItem *it : tl.scene->items()) {
+                if (!it) continue;
+                QGraphicsObject *go = it->toGraphicsObject();
+                if (!go) continue;
+                if (!QByteArray(go->metaObject()->className()).contains("SplitterHandle")) continue;
+                const QRectF r = go->sceneBoundingRect();
+                out << "    allSplitter[" << spIdx++ << "] ptr=0x"
+                    << QString::number(reinterpret_cast<quintptr>(go), 16)
+                    << " vis=" << (go->isVisible() ? 1 : 0)
+                    << " y=" << go->y()
+                    << " rect=(" << r.x() << "," << r.y() << " " << r.width() << "x" << r.height() << ")\n";
+            }
+        }
+    }
+    out << "=== END ===\n";
+    out.flush();
 }
 
 static bool isScrollBarWidget(QWidget *w) {
@@ -318,44 +413,284 @@ static void alignRightSubtitleViewToLeft(TrackedTimeline &tl, int index) {
     const qreal afterRightBotY = rightGV->mapToScene(0, rightVp->height()).y();
     const qreal afterDelta = afterRightBotY - leftBotY;
     if (std::abs(afterDelta) >= std::abs(delta) - 0.25) {
-        // 本次未生效则还原，但不永久关闭对齐能力
         rightGV->setSceneRect(oldSr);
     }
     g_aligning = false;
 }
 
-static void refreshTimelinesCache() {
-    // 仅每 ~2 秒重新发现一次新打开的双轨/堆叠时间线，平时直接复用缓存（零卡顿）
-    bool hasValid = false;
-    for (const auto &tl : g_timelines) {
-        if (tl.scene && tl.subProxy && tl.subSplitter && tl.subTracksView) {
-            hasValid = true;
-            break;
+static void snapshotSubtitleVScroll(TrackedTimeline &tl) {
+    if (!tl.subProxy || !tl.subProxy->isVisible()) return;
+    const qreal curH = tl.subProxy->sceneBoundingRect().height();
+    // 仅当字幕轨处于锁定目标高度附近时才采集快照，防止被达芬奇临时撑大后的居中状态污染快照！
+    if (std::abs(curH - static_cast<qreal>(g_targetHeight)) > 6.0) return;
+
+    bool gotAny = false;
+    if (auto *rv = qobject_cast<QGraphicsView *>(tl.subTracksView.data())) {
+        if (auto *sb = reinterpret_cast<QObject *>(rv->verticalScrollBar())) {
+            const int v = sb->property("value").toInt();
+            const int mn = sb->property("minimum").toInt();
+            const int mx = sb->property("maximum").toInt();
+            tl.snapSubRightV = v;
+            tl.snapSubRightAtTop = (v <= mn + 1);
+            tl.snapSubRightAtBot = (mx > mn && v >= mx - 1);
+            gotAny = true;
         }
     }
-    if (hasValid && g_rescanTick > 0) {
+    if (auto *lv = qobject_cast<QGraphicsView *>(tl.subControlsView.data())) {
+        if (auto *sb = reinterpret_cast<QObject *>(lv->verticalScrollBar())) {
+            const int v = sb->property("value").toInt();
+            const int mn = sb->property("minimum").toInt();
+            const int mx = sb->property("maximum").toInt();
+            tl.snapSubLeftV = v;
+            tl.snapSubLeftAtTop = (v <= mn + 1);
+            tl.snapSubLeftAtBot = (mx > mn && v >= mx - 1);
+            gotAny = true;
+        }
+    }
+    if (gotAny) tl.hasSubScrollSnap = true;
+}
+
+static void applyOneSubVScroll(QWidget *w, int val, bool atTop, bool atBot) {
+    auto *gv = qobject_cast<QGraphicsView *>(w);
+    if (!gv) return;
+    auto *sb = reinterpret_cast<QObject *>(gv->verticalScrollBar());
+    if (!sb) return;
+    const int mn = sb->property("minimum").toInt();
+    const int mx = sb->property("maximum").toInt();
+    int target = val;
+    if (atBot && mx > mn) target = mx;
+    else if (atTop) target = mn;
+    else target = std::clamp(val, mn, mx);
+    if (sb->property("value").toInt() != target) {
+        sb->setProperty("value", target);
+    }
+}
+
+static void restoreSubtitleVScroll(TrackedTimeline &tl, bool scheduleAsyncConfirm) {
+    if (!tl.hasSubScrollSnap) return;
+    applyOneSubVScroll(tl.subControlsView, tl.snapSubLeftV, tl.snapSubLeftAtTop, tl.snapSubLeftAtBot);
+    applyOneSubVScroll(tl.subTracksView, tl.snapSubRightV, tl.snapSubRightAtTop, tl.snapSubRightAtBot);
+
+    if (scheduleAsyncConfirm && tl.scene) {
+        QPointer<QGraphicsScene> scPtr(tl.scene);
+        QTimer::singleShot(0, QCoreApplication::instance(), [scPtr]() {
+            if (!scPtr) return;
+            for (int i = 0; i < g_timelines.size(); ++i) {
+                auto &t = g_timelines[i];
+                if (t.scene != scPtr) continue;
+                if (t.hasSubScrollSnap && !t.draggingSubSplitter) {
+                    applyOneSubVScroll(t.subControlsView, t.snapSubLeftV, t.snapSubLeftAtTop, t.snapSubLeftAtBot);
+                    applyOneSubVScroll(t.subTracksView, t.snapSubRightV, t.snapSubRightAtTop, t.snapSubRightAtBot);
+                    alignRightSubtitleViewToLeft(t, i);
+                }
+                break;
+            }
+        });
+    }
+}
+
+static void hookAvSplitterSignals(QGraphicsScene *sc, QGraphicsObject *avSp) {
+    if (!sc || !avSp) return;
+    const char *propKey = "_df_subtitle_lock_av_hooked";
+    if (avSp->property(propKey).toBool()) return;
+    avSp->setProperty(propKey, true);
+
+    QPointer<QGraphicsScene> scPtr(sc);
+    QObject::connect(avSp, &QGraphicsObject::yChanged, QCoreApplication::instance(), [scPtr]() {
+        onAvSplitterMovedSignal(scPtr);
+    });
+}
+
+static void hookKeyframeSplitterSignals(QGraphicsScene *sc, QGraphicsObject *kfSp) {
+    if (!sc || !kfSp) return;
+    const char *propKey = "_df_subtitle_lock_kf_hooked";
+    if (kfSp->property(propKey).toBool()) return;
+    kfSp->setProperty(propKey, true);
+
+    QPointer<QGraphicsScene> scPtr(sc);
+    QObject::connect(kfSp, &QGraphicsObject::yChanged, QCoreApplication::instance(), [scPtr]() {
+        onKeyframeSplitterSignal(scPtr, false);
+    });
+    QObject::connect(kfSp, &QGraphicsObject::visibleChanged, QCoreApplication::instance(), [scPtr]() {
+        onKeyframeSplitterSignal(scPtr, true);
+    });
+}
+
+// O(items) 轻量刷新单条时间线的三根分隔条（绝不遍历全窗口对象树），秒级发现新打开的托盘或字幕轨并防误抓
+static void syncSceneSplitters(TrackedTimeline &tl) {
+    if (!tl.scene || !tl.videoProxy || !tl.audioProxy) return;
+
+    const QRectF videoRect = tl.videoProxy->sceneBoundingRect();
+    const QRectF audioRect = tl.audioProxy->sceneBoundingRect();
+    if (videoRect.width() < 60.0 || audioRect.width() < 60.0) return;
+
+    const qreal videoTop = videoRect.top();
+    const qreal videoBot = videoRect.bottom();
+    const qreal audioTop = audioRect.top();
+    const qreal audioBot = audioRect.bottom();
+
+    QList<QGraphicsObject *> visibleSplitters;
+    QGraphicsObject *foundKfTray = nullptr;
+
+    const auto items = tl.scene->items();
+    for (QGraphicsItem *it : items) {
+        if (!it) continue;
+        QGraphicsObject *go = it->toGraphicsObject();
+        if (!go) continue;
+        const QByteArray cls = go->metaObject()->className();
+        if (cls.contains("SplitterHandle")) {
+            if (!go->isVisible()) continue;
+            const QRectF r = go->sceneBoundingRect();
+            if (r.width() >= 80.0 && r.height() <= 24.0) {
+                visibleSplitters.append(go);
+            }
+        } else if (cls.contains("KeyframeTray")) {
+            foundKfTray = go;
+        }
+    }
+    tl.kfTrayItem = foundKfTray;
+
+    // 1. 先配对 avSplitter（位于 videoBot / audioTop 交界处）
+    QGraphicsObject *bestAv = nullptr;
+    qreal bestAvDist = 1e9;
+    for (QGraphicsObject *sp : visibleSplitters) {
+        const qreal cy = sp->sceneBoundingRect().center().y();
+        if (cy <= videoTop + 10.0 || cy >= audioBot - 6.0) continue;
+        const qreal dist = std::min(std::abs(cy - audioTop), std::abs(cy - videoBot));
+        if (dist < bestAvDist && dist <= 45.0) {
+            bestAvDist = dist;
+            bestAv = sp;
+        }
+    }
+    tl.avSplitter = bestAv;
+    if (bestAv) {
+        hookAvSplitterSignals(tl.scene, bestAv);
+    }
+    const qreal avCy = bestAv ? bestAv->sceneBoundingRect().center().y() : audioTop;
+
+    // 2. 配对 subSplitter（仅当字幕区可见时，严格位于 subTop+10 与 avSplitter 之间）
+    QGraphicsObject *bestSub = nullptr;
+    if (tl.subProxy && tl.subProxy->isVisible()) {
+        const QRectF subRect = tl.subProxy->sceneBoundingRect();
+        if (subRect.height() >= 10.0) {
+            const qreal subTop = subRect.top();
+            const qreal subBot = subRect.bottom();
+            const bool hasCtrl = (tl.subControlsProxy && tl.subControlsProxy->isVisible());
+            const qreal ctrlBot = hasCtrl ? tl.subControlsProxy->sceneBoundingRect().bottom() : subBot;
+            qreal bestSubDist = 1e9;
+            for (QGraphicsObject *sp : visibleSplitters) {
+                if (sp == bestAv) continue;
+                const qreal cy = sp->sceneBoundingRect().center().y();
+                if (cy <= subTop + 10.0) continue;
+                if (bestAv && cy >= avCy - 12.0) continue;
+                qreal dist = std::min(std::abs(cy - videoTop), std::abs(cy - subBot));
+                if (hasCtrl) {
+                    dist = std::min(dist, std::abs(cy - ctrlBot));
+                }
+                if (dist < bestSubDist && dist <= 45.0) {
+                    bestSubDist = dist;
+                    bestSub = sp;
+                }
+            }
+        }
+    }
+    tl.subSplitter = bestSub;
+
+    // 3. 配对 kfSplitter（严格位于 avSplitter 下方，贴近 audioBot 或 kfTrayItem 上沿）
+    QGraphicsObject *bestKf = nullptr;
+    qreal bestKfDist = 1e9;
+    const bool hasKfItem = (foundKfTray && foundKfTray->isVisible());
+    const qreal kfTop = hasKfItem ? foundKfTray->sceneBoundingRect().top() : audioBot;
+    for (QGraphicsObject *sp : visibleSplitters) {
+        if (sp == bestAv || sp == bestSub) continue;
+        const qreal cy = sp->sceneBoundingRect().center().y();
+        if (cy <= avCy + 12.0) continue;
+        qreal dist = std::abs(cy - audioBot);
+        if (hasKfItem) {
+            dist = std::min(dist, std::abs(cy - kfTop));
+        }
+        if (dist < bestKfDist && dist <= 60.0) {
+            bestKfDist = dist;
+            bestKf = sp;
+        }
+    }
+    if (bestKf) {
+        tl.kfSplitter = bestKf;
+        hookKeyframeSplitterSignals(tl.scene, bestKf);
+    } else if (tl.kfSplitter && !tl.kfSplitter->isVisible()) {
+        // 保留已 hook 的不可见指针，以便下次重新显示时立即触发 visibleChanged
+        hookKeyframeSplitterSignals(tl.scene, tl.kfSplitter);
+    } else {
+        tl.kfSplitter = nullptr;
+    }
+}
+
+static bool isRealVideoTracksView(QWidget *w) {
+    if (!w || w->objectName() != "VideoTracksView") return false;
+    if (auto *gv = qobject_cast<QGraphicsView *>(w)) {
+        if (QWidget *vp = gv->viewport()) {
+            const QString vpName = vp->objectName();
+            // 达芬奇内部存在一个同名的辅助视图（viewport name="Geometry Tracks View"，高度固定 30px），必须排除！
+            if (vpName.contains("Geometry", Qt::CaseInsensitive)) return false;
+            if (vpName == "Video Tracks View") return true;
+        }
+    }
+    return true;
+}
+
+static void findProxyInScene(const QList<QGraphicsItem *> &items,
+                             const QList<QWidget *> &widgets,
+                             QWidget *&outWidget,
+                             QGraphicsObject *&outProxy) {
+    outWidget = nullptr;
+    outProxy = nullptr;
+    for (QWidget *w : widgets) {
+        if (!w) continue;
+        void *rawProxy = w->graphicsProxyWidget();
+        if (!rawProxy) continue;
+        for (QGraphicsItem *it : items) {
+            if (!it) continue;
+            QGraphicsObject *go = it->toGraphicsObject();
+            if (go && go == rawProxy) {
+                outWidget = w;
+                outProxy = go;
+                return;
+            }
+        }
+    }
+}
+
+static void refreshTimelinesCache() {
+    // 平时仅做 O(items) 轻量分隔条更新；仅每 ~2 秒重新全树发现一次新打开的双轨/堆叠时间线
+    bool hasValid = false;
+    for (auto &tl : g_timelines) {
+        if (tl.scene && tl.view && tl.videoProxy && tl.audioProxy) {
+            hasValid = true;
+            syncSceneSplitters(tl);
+        }
+    }
+    if (g_rescanTick > 0) {
         --g_rescanTick;
         return;
     }
-    if (!hasValid && g_rescanTick > 0) {
-        --g_rescanTick;
-        return;
-    }
-    g_rescanTick = 12;
+    g_rescanTick = hasValid ? 12 : 6;
 
     QList<QGraphicsScene *> scenes;
     QList<QGraphicsView *> views;
     QList<QWidget *> subWidgets;
     QList<QWidget *> subControlWidgets;
+    QList<QWidget *> videoWidgets;
+    QList<QWidget *> audioWidgets;
 
     const auto tops = QApplication::topLevelWidgets();
     for (QWidget *top : tops) {
         if (!top) continue;
-        if (top->objectName() == "SubtitleTracksView") {
-            subWidgets.append(top);
-        } else if (top->objectName() == "SubtitleTrackControlsView") {
-            subControlWidgets.append(top);
-        }
+        const QString topName = top->objectName();
+        if (topName == "SubtitleTracksView") subWidgets.append(top);
+        else if (topName == "SubtitleTrackControlsView") subControlWidgets.append(top);
+        else if (isRealVideoTracksView(top)) videoWidgets.append(top);
+        else if (topName == "AudioTracksView") audioWidgets.append(top);
+
         const auto objs = top->findChildren<QObject *>();
         for (QObject *obj : objs) {
             if (!obj) continue;
@@ -368,79 +703,25 @@ static void refreshTimelinesCache() {
                 if (auto *gv = qobject_cast<QGraphicsView *>(obj)) {
                     views.append(gv);
                 }
-            } else if (obj->objectName() == "SubtitleTracksView") {
-                if (auto *sw = qobject_cast<QWidget *>(obj)) {
-                    subWidgets.append(sw);
-                }
-            } else if (obj->objectName() == "SubtitleTrackControlsView") {
-                if (auto *cw = qobject_cast<QWidget *>(obj)) {
-                    subControlWidgets.append(cw);
+            } else {
+                const QString name = obj->objectName();
+                if (name == "SubtitleTracksView") {
+                    if (auto *w = qobject_cast<QWidget *>(obj)) subWidgets.append(w);
+                } else if (name == "SubtitleTrackControlsView") {
+                    if (auto *w = qobject_cast<QWidget *>(obj)) subControlWidgets.append(w);
+                } else if (name == "VideoTracksView") {
+                    if (auto *w = qobject_cast<QWidget *>(obj)) {
+                        if (isRealVideoTracksView(w)) videoWidgets.append(w);
+                    }
+                } else if (name == "AudioTracksView") {
+                    if (auto *w = qobject_cast<QWidget *>(obj)) audioWidgets.append(w);
                 }
             }
         }
     }
 
-    // 保留旧状态（lastSceneH / settled），按 scene 去重合并
     QList<TrackedTimeline> nextList;
     for (QGraphicsScene *sc : scenes) {
-        // 先找出属于当前 scene 的 SubtitleTracksView 和 SubtitleTrackControlsView
-        QWidget *matchedSubWidget = nullptr;
-        QGraphicsObject *matchedSubProxy = nullptr;
-        QWidget *matchedCtrlWidget = nullptr;
-        const auto items = sc->items();
-        for (QWidget *sw : subWidgets) {
-            if (!sw) continue;
-            void *rawProxy = sw->graphicsProxyWidget();
-            if (!rawProxy) continue;
-            for (QGraphicsItem *it : items) {
-                if (!it) continue;
-                QGraphicsObject *go = it->toGraphicsObject();
-                if (go && go == rawProxy) {
-                    matchedSubWidget = sw;
-                    matchedSubProxy = go;
-                    break;
-                }
-            }
-            if (matchedSubProxy) break;
-        }
-        if (!matchedSubProxy || !matchedSubWidget) continue;
-
-        for (QWidget *cw : subControlWidgets) {
-            if (!cw) continue;
-            void *rawProxy = cw->graphicsProxyWidget();
-            if (!rawProxy) continue;
-            for (QGraphicsItem *it : items) {
-                if (!it) continue;
-                QGraphicsObject *go = it->toGraphicsObject();
-                if (go && go == rawProxy) {
-                    matchedCtrlWidget = cw;
-                    break;
-                }
-            }
-            if (matchedCtrlWidget) break;
-        }
-
-        // 找属于当前 scene 的 SubtitleSplitterHandle（最接近字幕区下沿的可见分隔条）
-        const QRectF subRect = matchedSubProxy->sceneBoundingRect();
-        const qreal subBottom = subRect.y() + subRect.height();
-        QGraphicsObject *bestSplitter = nullptr;
-        qreal bestDist = 1e9;
-        for (QGraphicsItem *it : sc->items()) {
-            if (!it) continue;
-            QGraphicsObject *go = it->toGraphicsObject();
-            if (!go) continue;
-            if (!QByteArray(go->metaObject()->className()).contains("SplitterHandle")) continue;
-            if (!go->isVisible()) continue;
-            const qreal centerY = go->sceneBoundingRect().center().y();
-            const qreal dist = std::abs(centerY - subBottom);
-            if (dist < bestDist && dist < 80.0) {
-                bestDist = dist;
-                bestSplitter = go;
-            }
-        }
-        if (!bestSplitter) continue;
-
-        // 找对应 QGraphicsView（gv->scene() == sc）
         QGraphicsView *matchedView = nullptr;
         for (QGraphicsView *gv : views) {
             if (gv && gv->scene() == sc) {
@@ -448,65 +729,125 @@ static void refreshTimelinesCache() {
                 break;
             }
         }
+        // 关键防误抓守卫：尚未展开或不可见的假初始时间线（例如 viewH=141, 30x30）直接跳过
+        if (!matchedView || !matchedView->isVisible() || matchedView->height() < 160) {
+            continue;
+        }
+
+        const auto items = sc->items();
+        QWidget *videoW = nullptr;
+        QGraphicsObject *videoP = nullptr;
+        QWidget *audioW = nullptr;
+        QGraphicsObject *audioP = nullptr;
+        findProxyInScene(items, videoWidgets, videoW, videoP);
+        findProxyInScene(items, audioWidgets, audioW, audioP);
+        if (!videoP || !audioP) continue;
+        if (videoP->sceneBoundingRect().width() < 60.0 || audioP->sceneBoundingRect().width() < 60.0) {
+            continue;
+        }
+
+        QWidget *subW = nullptr;
+        QGraphicsObject *subP = nullptr;
+        QWidget *ctrlW = nullptr;
+        QGraphicsObject *ctrlP = nullptr;
+        findProxyInScene(items, subWidgets, subW, subP);
+        findProxyInScene(items, subControlWidgets, ctrlW, ctrlP);
 
         TrackedTimeline tl;
         tl.scene = sc;
         tl.view = matchedView;
-        tl.subProxy = matchedSubProxy;
-        tl.subSplitter = bestSplitter;
-        tl.subTracksView = matchedSubWidget;
-        tl.subControlsView = matchedCtrlWidget;
+        tl.subProxy = subP;
+        tl.subControlsProxy = ctrlP;
+        tl.subTracksView = subW;
+        tl.subControlsView = ctrlW;
+        tl.videoProxy = videoP;
+        tl.videoTracksView = videoW;
+        tl.audioProxy = audioP;
+        tl.audioTracksView = audioW;
 
-        // 继承旧状态
+        // 继承已有状态
         for (const auto &old : g_timelines) {
             if (old.scene == sc) {
+                tl.kfSplitter = old.kfSplitter;
                 tl.lastSceneH = old.lastSceneH;
                 tl.settled = old.settled;
                 tl.hitLimit = old.hitLimit;
                 tl.alignUnsupported = old.alignUnsupported;
-                tl.draggingSplitter = old.draggingSplitter;
-                tl.dragStartH = old.dragStartH;
+                tl.liveAvSubFallback = old.liveAvSubFallback;
+                tl.hasSubScrollSnap = old.hasSubScrollSnap;
+                tl.snapSubRightV = old.snapSubRightV;
+                tl.snapSubRightAtBot = old.snapSubRightAtBot;
+                tl.snapSubRightAtTop = old.snapSubRightAtTop;
+                tl.snapSubLeftV = old.snapSubLeftV;
+                tl.snapSubLeftAtBot = old.snapSubLeftAtBot;
+                tl.snapSubLeftAtTop = old.snapSubLeftAtTop;
+                tl.avRatio = old.avRatio;
+                tl.avSettled = old.avSettled;
+                tl.avHitLimit = old.avHitLimit;
+                tl.lastKfVisible = old.lastKfVisible;
+                tl.lastKfY = old.lastKfY;
+                tl.lastTotalVA = old.lastTotalVA;
+                tl.liveKfFallback = old.liveKfFallback;
+                tl.draggingSubSplitter = old.draggingSubSplitter;
+                tl.draggingAvSplitter = old.draggingAvSplitter;
+                tl.draggingKfSplitter = old.draggingKfSplitter;
+                tl.dragStartSubH = old.dragStartSubH;
+                tl.dragStartAvY = old.dragStartAvY;
+                tl.dragStartKfY = old.dragStartKfY;
                 tl.dragStartSceneH = old.dragStartSceneH;
                 break;
             }
         }
 
-        applyScrollBarPolicy(matchedSubWidget, g_hideScrollBar);
+        syncSceneSplitters(tl);
+        if (!tl.avSplitter && !tl.subSplitter) continue;
+
+        if (subW) {
+            applyScrollBarPolicy(subW, g_hideScrollBar);
+        }
         nextList.append(tl);
     }
 
-    if (nextList.size() != g_timelines.size()) {
+    const bool countChanged = (nextList.size() != g_timelines.size());
+    if (countChanged) {
         appendDebug(QString("TRACKED_TIMELINES count=%1").arg(nextList.size()));
         for (int i = 0; i < nextList.size(); ++i) {
             const auto &tl = nextList[i];
             const qreal y = tl.view ? tl.view->mapToGlobal(QPoint(0, 0)).y() : -1.0;
-            appendDebug(QString("  [%1] scene=0x%2 screenY=%3 subH=%4 splitterY=%5")
+            const qreal subH = tl.subProxy ? tl.subProxy->sceneBoundingRect().height() : -1.0;
+            const qreal vH = tl.videoProxy ? tl.videoProxy->sceneBoundingRect().height() : -1.0;
+            const qreal aH = tl.audioProxy ? tl.audioProxy->sceneBoundingRect().height() : -1.0;
+            appendDebug(QString("  [%1] scene=0x%2 screenY=%3 viewH=%4 subH=%5 vH=%6 aH=%7 subSp=%8 avSp=%9 kfSp=%10")
                             .arg(i)
                             .arg(QString::number(reinterpret_cast<quintptr>(tl.scene.data()), 16))
                             .arg(y)
-                            .arg(tl.subProxy->sceneBoundingRect().height())
-                            .arg(tl.subSplitter->y()));
+                            .arg(tl.view ? tl.view->height() : -1)
+                            .arg(subH)
+                            .arg(vH)
+                            .arg(aH)
+                            .arg(tl.subSplitter ? tl.subSplitter->y() : -1.0)
+                            .arg(tl.avSplitter ? tl.avSplitter->y() : -1.0)
+                            .arg((tl.kfSplitter && tl.kfSplitter->isVisible()) ? tl.kfSplitter->y() : -1.0));
         }
     }
-    const bool countChanged = (nextList.size() != g_timelines.size() && !nextList.isEmpty());
     g_timelines = nextList;
-    if (countChanged) {
+    if (countChanged && !nextList.isEmpty()) {
         dumpAllTimelinesGeom("auto-discover");
     }
 }
 
-static bool isCursorOnSplitter(const TrackedTimeline &tl) {
-    if (!tl.view || !tl.subSplitter || !tl.subSplitter->isVisible()) return false;
+static bool isCursorOnSplitterObj(const TrackedTimeline &tl, QGraphicsObject *splitter, qreal tolY = 18.0) {
+    if (!tl.view || !splitter || !splitter->isVisible()) return false;
     const QPoint viewPos = tl.view->mapFromGlobal(QCursor::pos());
-    // 允许光标在视图内任意水平位置（覆盖左侧轨道头和右侧时间线区域），只需在字幕分隔条上下 ±18px 内即可
     if (viewPos.x() < -40 || viewPos.x() > tl.view->width() + 40) return false;
     const QPointF scenePt = tl.view->mapToScene(viewPos);
-    const QRectF spRect = tl.subSplitter->sceneBoundingRect();
-    return std::abs(scenePt.y() - spRect.center().y()) <= 18.0;
+    const QRectF spRect = splitter->sceneBoundingRect();
+    return std::abs(scenePt.y() - spRect.center().y()) <= tolY;
 }
 
 static void refreshMenuChecks() {
     if (g_enableAction) g_enableAction->setChecked(g_enabled);
+    if (g_linkKfAction) g_linkKfAction->setChecked(g_linkKeyframeTray);
     if (g_hideBarAction) g_hideBarAction->setChecked(g_hideScrollBar);
     if (g_currentInfoAction) {
         g_currentInfoAction->setText(
@@ -518,7 +859,8 @@ static void refreshMenuChecks() {
     if (g_preset96Action) g_preset96Action->setChecked(g_enabled && g_targetHeight == 96);
 }
 
-static void adjustOneTimeline(TrackedTimeline &tl, int index, bool force) {
+static void adjustSubtitleHeight(TrackedTimeline &tl, int index, bool force) {
+    if (!g_enabled) return;
     if (!tl.scene || !tl.subProxy || !tl.subSplitter) return;
     if (!tl.subProxy->isVisible() || !tl.subSplitter->isVisible()) return;
 
@@ -527,7 +869,6 @@ static void adjustOneTimeline(TrackedTimeline &tl, int index, bool force) {
 
     const int curSceneH = tl.view ? tl.view->height() : static_cast<int>(std::llround(tl.scene->sceneRect().height()));
     if (tl.lastSceneH != -1 && std::abs(curSceneH - tl.lastSceneH) >= 2) {
-        // 时间线整体高度变化了（如用户拉高/缩矮窗口），解除 settled / hitLimit 重新精准锁一次
         tl.settled = false;
         tl.hitLimit = false;
     }
@@ -540,9 +881,14 @@ static void adjustOneTimeline(TrackedTimeline &tl, int index, bool force) {
     const qreal diff = static_cast<qreal>(g_targetHeight) - curH;
     const qreal absDiff = std::abs(diff);
 
-    // 关键去抖逻辑：
-    //   - 如果已处于 settled 且偏差 < 8px（说明只是 Resolve 内部比例取整的正常误差），绝对不动手！
-    //   - 即使没 settled，如果偏差 <= 4px，也视为已对齐并置 settled=true！
+    // 已经贴合在 1.5px 内，即使 force=true 也绝不原地空跑触发假 BACKOFF
+    if (absDiff <= 1.5) {
+        tl.settled = true;
+        tl.hitLimit = false;
+        restoreSubtitleVScroll(tl, false);
+        return;
+    }
+
     if (!force) {
         if (tl.settled && absDiff < 8.0) return;
         if (absDiff <= 4.0) {
@@ -559,9 +905,7 @@ static void adjustOneTimeline(TrackedTimeline &tl, int index, bool force) {
     const qreal afterH = tl.subProxy->sceneBoundingRect().height();
     const qreal afterErr = std::abs(static_cast<qreal>(g_targetHeight) - afterH);
 
-    // 无论 Resolve 最终取整成 42 还是 45，只要已经靠近目标，立刻置 settled=true 防止任何反复抽搐！
     if (afterErr >= absDiff - 0.5) {
-        // 碰到 Resolve 内部最小/最大极限或反弹：立刻复位并标记 settled + hitLimit，绝不死循环！
         tl.subSplitter->setY(oldY);
         QMetaObject::invokeMethod(tl.scene, "OnSubtitleSplitterHandleYChanged", Qt::DirectConnection);
         g_pluginAdjusting = false;
@@ -573,76 +917,408 @@ static void adjustOneTimeline(TrackedTimeline &tl, int index, bool force) {
         g_pluginAdjusting = false;
         tl.settled = true;
         tl.hitLimit = false;
+        restoreSubtitleVScroll(tl, true);
         alignRightSubtitleViewToLeft(tl, index);
         appendDebug(QString("TL[%1] ADJUST target=%2 %3->%4 (sceneH=%5, settled)")
                         .arg(index).arg(g_targetHeight).arg(curH).arg(afterH).arg(curSceneH));
     }
 }
 
+static void adjustAudioVideoRatio(TrackedTimeline &tl, int index, bool isLiveDrag, bool force) {
+    if (!g_linkKeyframeTray) return;
+    if (!tl.scene || !tl.videoProxy || !tl.audioProxy || !tl.avSplitter) return;
+    if (!tl.avSplitter->isVisible()) return;
+    if (tl.draggingAvSplitter || tl.draggingSubSplitter) return;
+
+    const qreal videoH = tl.videoProxy->sceneBoundingRect().height();
+    const qreal audioH = tl.audioProxy->sceneBoundingRect().height();
+    const qreal totalVA = videoH + audioH;
+    if (videoH < 10.0 || audioH < 10.0 || totalVA < 80.0) return;
+
+    const bool kfVis = (tl.kfSplitter && tl.kfSplitter->isVisible());
+    const qreal kfY = kfVis ? tl.kfSplitter->y() : -1.0;
+
+    // 首次初始化：如果字幕锁开启且字幕轨尚未收敛到目标高度，先等字幕轨收敛再采集真实音视频比例
+    if (tl.avRatio < 0.0) {
+        if (g_enabled && tl.subProxy && tl.subProxy->isVisible() && tl.subSplitter && tl.subSplitter->isVisible()) {
+            const qreal subH = tl.subProxy->sceneBoundingRect().height();
+            if (std::abs(subH - static_cast<qreal>(g_targetHeight)) > 8.0 && !tl.hitLimit) {
+                return;
+            }
+        }
+        tl.avRatio = clampRatio(videoH / totalVA);
+        tl.lastTotalVA = totalVA;
+        tl.lastKfVisible = kfVis;
+        tl.lastKfY = kfY;
+        tl.avSettled = true;
+        tl.avHitLimit = false;
+        appendDebug(QString("TL[%1] AV_RATIO_INIT ratio=%2 (vH=%3 aH=%4 kfVis=%5)")
+                        .arg(index).arg(tl.avRatio, 0, 'f', 3).arg(videoH).arg(audioH).arg(kfVis ? 1 : 0));
+        return;
+    }
+
+    const bool kfVisChanged = (kfVis != tl.lastKfVisible);
+    const bool kfYChanged = (kfVis && tl.lastKfY >= 0.0 && std::abs(kfY - tl.lastKfY) >= 2.0);
+    const bool totalChanged = (tl.lastTotalVA > 0.0 && std::abs(totalVA - tl.lastTotalVA) >= 3.0);
+
+    if (kfVisChanged || kfYChanged || totalChanged) {
+        tl.avSettled = false;
+        tl.avHitLimit = false;
+    }
+    tl.lastKfVisible = kfVis;
+    tl.lastKfY = kfY;
+    tl.lastTotalVA = totalVA;
+
+    if (!force && !isLiveDrag && tl.avHitLimit) return;
+
+    const qreal desiredVideoH = std::clamp(tl.avRatio * totalVA, 30.0, totalVA - 30.0);
+    const qreal diff = desiredVideoH - videoH;
+    const qreal absDiff = std::abs(diff);
+
+    if (absDiff <= 1.5) {
+        if (!isLiveDrag) {
+            tl.avSettled = true;
+            tl.avHitLimit = false;
+        }
+        return;
+    }
+
+    if (isLiveDrag) {
+        if (absDiff < 2.0) return;
+    } else if (!force) {
+        if (tl.avSettled && absDiff < 7.0) return;
+        if (absDiff <= 4.0) {
+            tl.avSettled = true;
+            return;
+        }
+    }
+
+    const qreal oldAvY = tl.avSplitter->y();
+    const qreal beforeKfY = (tl.kfSplitter && tl.kfSplitter->isVisible()) ? tl.kfSplitter->y() : -1.0;
+    const qreal newAvY = oldAvY + diff;
+
+    g_pluginAdjusting = true;
+    tl.avSplitter->setY(newAvY);
+    QMetaObject::invokeMethod(tl.scene, "OnSplitterHandleYChanged", Qt::DirectConnection);
+
+    qreal afterVideoH = tl.videoProxy->sceneBoundingRect().height();
+    if (std::abs(afterVideoH - videoH) < 0.5 && absDiff >= 4.0) {
+        QMetaObject::invokeMethod(tl.scene, "OnSplitterHandleYChanged",
+                                  Qt::DirectConnection, Q_ARG(bool, true));
+        afterVideoH = tl.videoProxy->sceneBoundingRect().height();
+    }
+
+    // 实时拖动期熔断保护：确保调整 avSplitter 绝不干扰正在被鼠标拖动的 kfSplitter
+    if (isLiveDrag && tl.kfSplitter && beforeKfY >= 0.0) {
+        const qreal afterKfY = tl.kfSplitter->y();
+        if (std::abs(afterKfY - beforeKfY) > 3.0) {
+            tl.avSplitter->setY(oldAvY);
+            QMetaObject::invokeMethod(tl.scene, "OnSplitterHandleYChanged", Qt::DirectConnection);
+            tl.kfSplitter->setY(beforeKfY);
+            QMetaObject::invokeMethod(tl.scene, "OnKeyframeTraySplitterHandleYChanged", Qt::DirectConnection);
+            g_pluginAdjusting = false;
+            tl.liveKfFallback = true;
+            appendDebug(QString("TL[%1] LIVE_KF_FALLBACK kfY jumped %2->%3, fallback to release-sync")
+                            .arg(index).arg(beforeKfY).arg(afterKfY));
+            return;
+        }
+    }
+
+    const qreal afterAudioH = tl.audioProxy->sceneBoundingRect().height();
+    const qreal afterTotalVA = afterVideoH + afterAudioH;
+    const qreal afterDesired = std::clamp(tl.avRatio * afterTotalVA, 30.0, afterTotalVA - 30.0);
+    const qreal afterErr = std::abs(afterDesired - afterVideoH);
+
+    if (afterErr >= absDiff - 0.5) {
+        if (afterErr > absDiff + 2.0) {
+            tl.avSplitter->setY(oldAvY);
+            QMetaObject::invokeMethod(tl.scene, "OnSplitterHandleYChanged", Qt::DirectConnection);
+        }
+        g_pluginAdjusting = false;
+        if (!isLiveDrag) {
+            tl.avSettled = true;
+            tl.avHitLimit = true;
+            appendDebug(QString("TL[%1] AV_BACKOFF ratio=%2 vH=%3->%4 total=%5")
+                            .arg(index).arg(tl.avRatio, 0, 'f', 3).arg(videoH).arg(afterVideoH).arg(afterTotalVA));
+        }
+        return;
+    }
+
+    g_pluginAdjusting = false;
+    tl.lastTotalVA = afterTotalVA;
+    if (!isLiveDrag) {
+        tl.avSettled = true;
+        tl.avHitLimit = false;
+        appendDebug(QString("TL[%1] AV_SYNC ratio=%2 vH=%3->%4 aH=%5 total=%6 (kfVis=%7)")
+                        .arg(index).arg(tl.avRatio, 0, 'f', 3).arg(videoH).arg(afterVideoH)
+                        .arg(afterAudioH).arg(afterTotalVA).arg(kfVis ? 1 : 0));
+    }
+
+    // 无论是否实时拖动，只要调用 OnSplitterHandleYChanged 连带拉偏了字幕轨，立刻钉回锁定高度并还原 ST1 滚动位！
+    if (g_enabled && tl.subProxy && tl.subProxy->isVisible() && tl.subSplitter && tl.subSplitter->isVisible()) {
+        const qreal subCurH = tl.subProxy->sceneBoundingRect().height();
+        if (std::abs(subCurH - g_targetHeight) > (isLiveDrag ? 2.0 : 4.0)) {
+            tl.settled = false;
+            tl.hitLimit = false;
+            adjustSubtitleHeight(tl, index, true);
+        }
+    }
+}
+
+static void onAvSplitterMovedSignal(QPointer<QGraphicsScene> scPtr) {
+    if (!g_enabled || g_pluginAdjusting || !scPtr) return;
+    if (!g_leftButtonDown) return;
+    if (g_avSubSyncQueued) return;
+    g_avSubSyncQueued = true;
+
+    int delayMs = 0;
+    if (g_liveAvThrottle.isValid()) {
+        const qint64 elapsed = g_liveAvThrottle.elapsed();
+        if (elapsed < 16) delayMs = static_cast<int>(16 - elapsed);
+    }
+
+    QTimer::singleShot(delayMs, QCoreApplication::instance(), [scPtr]() {
+        g_avSubSyncQueued = false;
+        if (!g_enabled || g_pluginAdjusting || !scPtr || !g_leftButtonDown) return;
+        g_liveAvThrottle.restart();
+
+        for (int i = 0; i < g_timelines.size(); ++i) {
+            auto &tl = g_timelines[i];
+            if (tl.scene != scPtr) continue;
+            if (!tl.draggingAvSplitter || tl.liveAvSubFallback) return;
+            if (!tl.subProxy || !tl.subProxy->isVisible() || !tl.subSplitter || !tl.subSplitter->isVisible()) return;
+            if (!tl.avSplitter) return;
+
+            const qreal subCurH = tl.subProxy->sceneBoundingRect().height();
+            if (std::abs(subCurH - static_cast<qreal>(g_targetHeight)) <= 2.0) return;
+
+            const qreal beforeAvY = tl.avSplitter->y();
+            tl.settled = false;
+            tl.hitLimit = false;
+            adjustSubtitleHeight(tl, i, true);
+
+            const qreal afterAvY = tl.avSplitter->y();
+            if (std::abs(afterAvY - beforeAvY) > 3.0) {
+                tl.liveAvSubFallback = true;
+                appendDebug(QString("TL[%1] LIVE_AV_SUB_FALLBACK avY jumped %2->%3, fallback to release-sync")
+                                .arg(i).arg(beforeAvY).arg(afterAvY));
+            }
+            break;
+        }
+    });
+}
+
+static void onKeyframeSplitterSignal(QPointer<QGraphicsScene> scPtr, bool visibilityToggle) {
+    if (!g_linkKeyframeTray || g_pluginAdjusting || !scPtr) return;
+    if (g_kfSyncQueued) return;
+    g_kfSyncQueued = true;
+
+    // 实时拖动期间按 ~60Hz 合并节流，既丝滑又不丢最后一帧；开关键帧托盘则 0ms 立即响应
+    int delayMs = 0;
+    if (!visibilityToggle && g_leftButtonDown && g_liveKfThrottle.isValid()) {
+        const qint64 elapsed = g_liveKfThrottle.elapsed();
+        if (elapsed < 16) {
+            delayMs = static_cast<int>(16 - elapsed);
+        }
+    }
+
+    QTimer::singleShot(delayMs, QCoreApplication::instance(), [scPtr, visibilityToggle]() {
+        g_kfSyncQueued = false;
+        if (!g_linkKeyframeTray || g_pluginAdjusting || !scPtr) return;
+        g_liveKfThrottle.restart();
+
+        for (int i = 0; i < g_timelines.size(); ++i) {
+            auto &tl = g_timelines[i];
+            if (tl.scene != scPtr) continue;
+            if (tl.draggingAvSplitter || tl.draggingSubSplitter) return;
+
+            syncSceneSplitters(tl);
+
+            if (visibilityToggle) {
+                // 一键开关关键帧托盘：先守住字幕轨，再按比例铺满音视频区
+                if (g_enabled) {
+                    tl.settled = false;
+                    tl.hitLimit = false;
+                    adjustSubtitleHeight(tl, i, false);
+                }
+                tl.avSettled = false;
+                tl.avHitLimit = false;
+                adjustAudioVideoRatio(tl, i, false, true);
+            } else if (g_leftButtonDown && tl.draggingKfSplitter) {
+                // 拖动关键帧托盘过程中：实时钉死字幕轨 + 按比例随动音视频分隔条
+                if (g_enabled && tl.subProxy && tl.subProxy->isVisible() && tl.subSplitter && tl.subSplitter->isVisible()) {
+                    const qreal subCurH = tl.subProxy->sceneBoundingRect().height();
+                    if (std::abs(subCurH - static_cast<qreal>(g_targetHeight)) > 2.0) {
+                        tl.settled = false;
+                        tl.hitLimit = false;
+                        adjustSubtitleHeight(tl, i, true);
+                    }
+                }
+                if (!tl.liveKfFallback) {
+                    adjustAudioVideoRatio(tl, i, true, true);
+                }
+            } else if (!g_leftButtonDown) {
+                // 非鼠标拖动引起的托盘高度变化（如快捷键/布局切换）
+                if (g_enabled) {
+                    tl.settled = false;
+                    tl.hitLimit = false;
+                    adjustSubtitleHeight(tl, i, false);
+                }
+                tl.avSettled = false;
+                tl.avHitLimit = false;
+                adjustAudioVideoRatio(tl, i, false, true);
+            }
+            break;
+        }
+    });
+}
+
 static void recordDragStart() {
     for (auto &tl : g_timelines) {
-        tl.draggingSplitter = isCursorOnSplitter(tl);
-        tl.dragStartH = tl.subProxy ? tl.subProxy->sceneBoundingRect().height() : -1.0;
+        syncSceneSplitters(tl);
+        // 在任何拖拽开始前，快照当前字幕轨（ST1/ST2）的垂直滚动位置
+        snapshotSubtitleVScroll(tl);
+
+        // 按最近距离精确排他判定当前按下的是哪一根分隔条
+        bool onSub = isCursorOnSplitterObj(tl, tl.subSplitter, 18.0);
+        bool onAv = isCursorOnSplitterObj(tl, tl.avSplitter, 18.0);
+        bool onKf = isCursorOnSplitterObj(tl, tl.kfSplitter, 18.0);
+
+        if ((onSub ? 1 : 0) + (onAv ? 1 : 0) + (onKf ? 1 : 0) > 1 && tl.view) {
+            const QPointF scenePt = tl.view->mapToScene(tl.view->mapFromGlobal(QCursor::pos()));
+            const qreal dSub = (onSub && tl.subSplitter) ? std::abs(scenePt.y() - tl.subSplitter->sceneBoundingRect().center().y()) : 1e9;
+            const qreal dAv = (onAv && tl.avSplitter) ? std::abs(scenePt.y() - tl.avSplitter->sceneBoundingRect().center().y()) : 1e9;
+            const qreal dKf = (onKf && tl.kfSplitter) ? std::abs(scenePt.y() - tl.kfSplitter->sceneBoundingRect().center().y()) : 1e9;
+            onSub = (dSub <= dAv && dSub <= dKf);
+            onAv = (!onSub && dAv <= dKf);
+            onKf = (!onSub && !onAv);
+        }
+
+        tl.draggingSubSplitter = onSub;
+        tl.draggingAvSplitter = onAv;
+        tl.draggingKfSplitter = onKf;
+        tl.dragStartSubH = tl.subProxy ? tl.subProxy->sceneBoundingRect().height() : -1.0;
+        tl.dragStartAvY = tl.avSplitter ? tl.avSplitter->y() : -1.0;
+        tl.dragStartKfY = (tl.kfSplitter && tl.kfSplitter->isVisible()) ? tl.kfSplitter->y() : -1.0;
         tl.dragStartSceneH = tl.view
             ? tl.view->height()
             : (tl.scene ? static_cast<int>(std::llround(tl.scene->sceneRect().height())) : -1);
     }
 }
 
+static void updateAvRatioFromCurrentGeometry(TrackedTimeline &tl, int index, const char *reason) {
+    if (!tl.videoProxy || !tl.audioProxy) return;
+    const qreal vH = tl.videoProxy->sceneBoundingRect().height();
+    const qreal aH = tl.audioProxy->sceneBoundingRect().height();
+    const qreal total = vH + aH;
+    if (vH >= 10.0 && aH >= 10.0 && total >= 80.0) {
+        tl.avRatio = clampRatio(vH / total);
+        tl.lastTotalVA = total;
+        tl.avSettled = true;
+        tl.avHitLimit = false;
+        appendDebug(QString("TL[%1] %2 saved avRatio=%3 (vH=%4 aH=%5)")
+                        .arg(index).arg(QString::fromLatin1(reason)).arg(tl.avRatio, 0, 'f', 3).arg(vH).arg(aH));
+    }
+}
+
 static void finalizeUserDrag() {
     g_finalizePending = false;
-    if (!g_enabled || g_timelines.isEmpty()) return;
+    if (g_timelines.isEmpty()) return;
 
-    int changedIdx = -1;
+    int subChangedIdx = -1;
     int newTarget = g_targetHeight;
-    bool anyNonSplitterHeightChanged = false;
+    bool anyNonSubHeightChanged = false;
+
     for (int i = 0; i < g_timelines.size(); ++i) {
         auto &tl = g_timelines[i];
-        const bool wasOnSplitter = tl.draggingSplitter;
-        tl.draggingSplitter = false;
-        if (!tl.subProxy || tl.dragStartH <= 0) continue;
+        syncSceneSplitters(tl);
 
-        const qreal newH = tl.subProxy->sceneBoundingRect().height();
-        const bool heightChanged = std::abs(newH - tl.dragStartH) >= 3.0;
+        const bool wasOnSub = tl.draggingSubSplitter;
+        const bool wasOnAv = tl.draggingAvSplitter;
+        const bool wasOnKf = tl.draggingKfSplitter;
+        tl.draggingSubSplitter = false;
+        tl.draggingAvSplitter = false;
+        tl.draggingKfSplitter = false;
 
-        // 严格限定：只有按下瞬间光标确实落在「字幕分隔条」上，才认领为用户修改字幕区目标高度！
-        // 拖动音视频分隔条、双时间线分隔条或监视器分隔条导致的字幕轨连带变形，绝不误认领，立刻还原。
-        if (heightChanged && wasOnSplitter) {
-            changedIdx = i;
-            newTarget = clampHeight(static_cast<int>(std::llround(newH)));
-            break;
-        } else if (heightChanged && !wasOnSplitter) {
-            anyNonSplitterHeightChanged = true;
+        // 1. 判定字幕分隔条拖动
+        if (tl.subProxy && tl.subProxy->isVisible() && tl.dragStartSubH > 0) {
+            const qreal newSubH = tl.subProxy->sceneBoundingRect().height();
+            const bool subChanged = std::abs(newSubH - tl.dragStartSubH) >= 3.0;
+            if (subChanged && wasOnSub && g_enabled) {
+                subChangedIdx = i;
+                newTarget = clampHeight(static_cast<int>(std::llround(newSubH)));
+            } else if (subChanged && !wasOnSub && g_enabled) {
+                anyNonSubHeightChanged = true;
+            }
+        }
+
+        // 2. 判定音视频分隔条拖动：用户亲自拖动 avSplitter，更新该时间线的基准比例
+        if (wasOnAv && tl.avSplitter && tl.dragStartAvY >= 0.0) {
+            const qreal curAvY = tl.avSplitter->y();
+            if (std::abs(curAvY - tl.dragStartAvY) >= 2.0) {
+                // 如果拖动音视频分隔条顺带撑大了字幕轨，先还原字幕轨，再记录最终比例
+                if (g_enabled && tl.subProxy && tl.subProxy->isVisible() && tl.dragStartSubH > 0) {
+                    const qreal newSubH = tl.subProxy->sceneBoundingRect().height();
+                    if (std::abs(newSubH - g_targetHeight) > 4.0) {
+                        tl.settled = false;
+                        tl.hitLimit = false;
+                        adjustSubtitleHeight(tl, i, true);
+                    }
+                }
+                updateAvRatioFromCurrentGeometry(tl, i, "USER_DRAG_AV");
+            }
+        }
+
+        // 3. 判定关键帧托盘分隔条拖动：绝不改 avRatio，松手后精准按原比例收敛！
+        if (wasOnKf) {
+            if (g_enabled) {
+                tl.settled = false;
+                tl.hitLimit = false;
+                adjustSubtitleHeight(tl, i, false);
+            }
+            if (g_linkKeyframeTray) {
+                tl.avSettled = false;
+                tl.avHitLimit = false;
+                adjustAudioVideoRatio(tl, i, false, true);
+            }
+            alignRightSubtitleViewToLeft(tl, i);
         }
     }
 
-    if (changedIdx >= 0) {
+    if (subChangedIdx >= 0) {
         g_targetHeight = newTarget;
         saveConfig();
         refreshMenuChecks();
-        appendDebug(QString("TL[%1] USER_DRAG saved targetHeight=%2")
-                        .arg(changedIdx).arg(g_targetHeight));
+        appendDebug(QString("TL[%1] USER_DRAG_SUB saved targetHeight=%2")
+                        .arg(subChangedIdx).arg(g_targetHeight));
         for (int j = 0; j < g_timelines.size(); ++j) {
             g_timelines[j].hitLimit = false;
-            if (j == changedIdx) {
+            if (j == subChangedIdx) {
                 g_timelines[j].settled = true;
+                // 用户亲自拉大/缩矮字幕区后，顺应刷新音视频比例基准，不去强行挪动音视频分隔条
+                updateAvRatioFromCurrentGeometry(g_timelines[j], j, "AFTER_SUB_DRAG");
             } else {
                 g_timelines[j].settled = false;
-                adjustOneTimeline(g_timelines[j], j, true);
+                adjustSubtitleHeight(g_timelines[j], j, true);
             }
             alignRightSubtitleViewToLeft(g_timelines[j], j);
         }
-    } else if (anyNonSplitterHeightChanged) {
-        // 例如拖动视频轨与音频轨之间的分隔条导致字幕轨被连带撑大：立刻还原回锁定高度
+    } else if (anyNonSubHeightChanged) {
+        // 拖动外层面板或音视频分隔条导致字幕轨连带变形：还原字幕轨，同时校验比例
         for (int j = 0; j < g_timelines.size(); ++j) {
             g_timelines[j].settled = false;
             g_timelines[j].hitLimit = false;
-            adjustOneTimeline(g_timelines[j], j, true);
+            adjustSubtitleHeight(g_timelines[j], j, true);
+            if (g_linkKeyframeTray) {
+                adjustAudioVideoRatio(g_timelines[j], j, false, false);
+            }
             alignRightSubtitleViewToLeft(g_timelines[j], j);
         }
     } else {
-        // 即使没有改分隔条（如调了单轨轨高），也立刻对齐一次消除闪烁
         for (int j = 0; j < g_timelines.size(); ++j) {
+            if (g_linkKeyframeTray) {
+                adjustAudioVideoRatio(g_timelines[j], j, false, false);
+            }
             alignRightSubtitleViewToLeft(g_timelines[j], j);
         }
     }
@@ -657,7 +1333,7 @@ protected:
         if (!ev || g_pluginAdjusting) return false;
         const QEvent::Type t = ev->type();
 
-        // 零延迟对齐：在右侧字幕画布绘制或尺寸变化之前的那一微秒，立刻同步对齐坐标，消除“闪歪一下”
+        // 零延迟对齐：在右侧字幕画布绘制或尺寸变化之前同步对齐坐标，消除“闪歪一下”
         if (!g_aligning && (t == QEvent::Paint || t == QEvent::Resize || t == QEvent::UpdateRequest)) {
             for (int i = 0; i < g_timelines.size(); ++i) {
                 auto &tl = g_timelines[i];
@@ -700,7 +1376,7 @@ static void tickSync(bool force) {
             applyScrollBarPolicy(tl.subTracksView, g_hideScrollBar);
         }
     }
-    if (!g_enabled || g_timelines.isEmpty()) return;
+    if ((!g_enabled && !g_linkKeyframeTray) || g_timelines.isEmpty()) return;
 
     // 同步兜底检测：防止某些原生事件未经过 Qt eventFilter 导致状态卡死
     const bool mouseDown = (QApplication::mouseButtons() & Qt::LeftButton) != 0;
@@ -719,7 +1395,7 @@ static void tickSync(bool force) {
         return;
     }
 
-    // 用户刚松开鼠标的 350ms 内不主动回拉，确保 release 后的高度保存先完成
+    // 用户刚松开鼠标的 350ms 内不主动回拉，确保 release 后的高度/比例保存先完成
     if (!force && g_dragCooldown.isValid() && g_dragCooldown.elapsed() < 350) {
         return;
     }
@@ -728,8 +1404,13 @@ static void tickSync(bool force) {
         if (force) {
             g_timelines[i].settled = false;
             g_timelines[i].hitLimit = false;
+            g_timelines[i].avSettled = false;
+            g_timelines[i].avHitLimit = false;
         }
-        adjustOneTimeline(g_timelines[i], i, force);
+        // 顺序很关键：先锁好字幕轨高度，再采集静止滚动快照，再初始化/按比例对齐音视频区，最后对齐字幕左右视图
+        adjustSubtitleHeight(g_timelines[i], i, force);
+        snapshotSubtitleVScroll(g_timelines[i]);
+        adjustAudioVideoRatio(g_timelines[i], i, false, force);
         alignRightSubtitleViewToLeft(g_timelines[i], i);
     }
 }
@@ -739,7 +1420,7 @@ static void setTargetHeightAndApply(int newHeight) {
     g_enabled = true;
     saveConfig();
     refreshMenuChecks();
-    g_rescanTick = 0; // 立刻重新确认双轨列表
+    g_rescanTick = 0;
     tickSync(true);
 }
 
@@ -762,25 +1443,29 @@ static void installMenuAction() {
             menu->setProperty(propKey, true);
             g_menuInstalled = true;
 
-            QMenu *rootMenu = nullptr;
-            const QString rootTitle = QString::fromUtf8("脏鱼_FantaSkyChaos");
+            const QString headerTitle = QString::fromUtf8("脏鱼_FantaSkyChaos 插件");
+            bool hasSection = false;
             for (QAction *a : menu->actions()) {
-                if (!a || !a->menu()) continue;
-                QMenu *m = a->menu();
-                if (m->objectName() == QLatin1String("FantaSkyChaosRootMenu") ||
-                    m->property("_fsc_root_menu").toBool() ||
-                    m->title() == rootTitle) {
-                    rootMenu = m;
+                if (!a) continue;
+                if (a->objectName() == QLatin1String("FantaSkyChaosPluginSectionHeader") ||
+                    a->property("_fsc_plugin_section_header").toBool() ||
+                    a->text() == headerTitle) {
+                    hasSection = true;
                     break;
                 }
             }
-            if (!rootMenu) {
-                menu->addSeparator();
-                rootMenu = menu->addMenu(rootTitle);
-                rootMenu->setObjectName(QLatin1String("FantaSkyChaosRootMenu"));
-                rootMenu->setProperty("_fsc_root_menu", true);
+            if (!hasSection) {
+                if (QAction *sep = menu->addSeparator()) {
+                    sep->setObjectName(QLatin1String("FantaSkyChaosPluginSectionSep"));
+                    sep->setProperty("_fsc_plugin_section_sep", true);
+                }
+                if (QAction *header = menu->addAction(headerTitle)) {
+                    header->setObjectName(QLatin1String("FantaSkyChaosPluginSectionHeader"));
+                    header->setProperty("_fsc_plugin_section_header", true);
+                    header->setEnabled(false);
+                }
             }
-            QMenu *sub = rootMenu->addMenu("固定字幕轨高度");
+            QMenu *sub = menu->addMenu("固定字幕轨高度");
 
             QAction *enableAct = sub->addAction("启用高度锁定");
             enableAct->setCheckable(true);
@@ -791,6 +1476,25 @@ static void installMenuAction() {
                 saveConfig();
                 refreshMenuChecks();
                 if (g_enabled) {
+                    g_rescanTick = 0;
+                    tickSync(true);
+                }
+            });
+
+            QAction *linkKfAct = sub->addAction("关键帧托盘联动音视频比例");
+            linkKfAct->setCheckable(true);
+            linkKfAct->setChecked(g_linkKeyframeTray);
+            g_linkKfAction = linkKfAct;
+            QObject::connect(linkKfAct, &QAction::triggered, [](bool checked) {
+                g_linkKeyframeTray = checked;
+                saveConfig();
+                refreshMenuChecks();
+                if (g_linkKeyframeTray) {
+                    for (auto &tl : g_timelines) {
+                        tl.liveKfFallback = false;
+                        tl.avSettled = false;
+                        tl.avHitLimit = false;
+                    }
                     g_rescanTick = 0;
                     tickSync(true);
                 }
@@ -853,6 +1557,8 @@ static void installMenuAction() {
             sub->addSeparator();
             QAction *dumpAct = sub->addAction("导出对齐坐标日志");
             QObject::connect(dumpAct, &QAction::triggered, []() {
+                g_rescanTick = 0;
+                refreshTimelinesCache();
                 dumpAllTimelinesGeom("manual-menu");
             });
 
