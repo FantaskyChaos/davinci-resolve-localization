@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -276,7 +277,7 @@ def _is_excluded_media_type(file_path: str, clip_type: str) -> bool:
 def _find_anchor_root(file_path: str, anchor_paths_lower: set[tuple[str, ...]]) -> str | None:
     """在路径组件中自下而上查找锚点目录，返回其上一级作为项目根目录。"""
     is_win = _is_windows_style_path(file_path)
-    p = PureWindowsPath(file_path) if is_win else PurePosixPath(os.path.normpath(file_path))
+    p = PureWindowsPath(file_path) if is_win else PurePosixPath(posixpath.normpath(file_path))
     parts = p.parts
     # 从文件父目录开始向上找（排除文件名本身，排除根 /、/Volumes/<vol>、或 Windows 盘符根 D:\）
     for idx in range(len(parts) - 2, 0, -1):

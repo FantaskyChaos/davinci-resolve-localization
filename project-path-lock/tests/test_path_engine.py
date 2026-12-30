@@ -155,7 +155,7 @@ class TestPathEngine(unittest.TestCase):
         self.assertEqual(rpb.normalize_config({})["subdirs"]["stillExport"], "06_AI/IN")
         legacy = {"subdirs": {"output": "Exports"}}
         self.assertEqual(rpb.normalize_config(legacy)["subdirs"]["stillExport"], "06_AI/IN")
-        self.assertEqual(rpb.resolve_project_subdirs("/Project", legacy)["stillExport"], "/Project/06_AI/IN")
+        self.assertEqual(Path(rpb.resolve_project_subdirs("/Project", legacy)["stillExport"]), Path("/Project/06_AI/IN"))
 
     def test_still_export_global_path_normalization_and_creation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -183,7 +183,7 @@ class TestPathEngine(unittest.TestCase):
         self.assertEqual(rpb.normalize_config({})["subdirs"]["renderInPlace"], "07_RInP")
         old_cfg = rpb.normalize_config({"subdirs": {"output": "Exports"}})
         self.assertEqual(old_cfg["subdirs"]["renderInPlace"], "07_RInP")
-        self.assertEqual(rpb.resolve_project_subdirs("/Project", {"subdirs": {}})["renderInPlace"], "/Project/07_RInP")
+        self.assertEqual(Path(rpb.resolve_project_subdirs("/Project", {"subdirs": {}})["renderInPlace"]), Path("/Project/07_RInP"))
 
     def test_render_in_place_custom_global_directory_and_creation(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -206,7 +206,7 @@ class TestPathEngine(unittest.TestCase):
                 results.append(result)
                 self.assertEqual(result.subdirs["renderInPlace"], str(root / "渲染/Renders In Place"))
                 self.assertTrue((root / "渲染/Renders In Place").is_dir())
-            self.assertEqual(results[0].subdirs["renderInPlace"].split("/")[-2:], ["渲染", "Renders In Place"])
+            self.assertEqual(list(Path(results[0].subdirs["renderInPlace"]).parts[-2:]), ["渲染", "Renders In Place"])
 
     def test_render_in_place_normalizes_separators(self) -> None:
         cfg = rpb.normalize_config({"subdirs": {"renderInPlace": "\\交付\\RINP\\"}})
