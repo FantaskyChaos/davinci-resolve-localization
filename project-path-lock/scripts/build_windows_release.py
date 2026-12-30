@@ -30,7 +30,11 @@ EXPECTED_HID_EXPORTS = {"HidD_GetHidGuid", "HidD_GetAttributes", "HidP_GetCaps"}
 
 
 def run(command: list[str]) -> None:
-    print("+", subprocess.list2cmdline([str(part) for part in command]))
+    line = subprocess.list2cmdline([str(part) for part in command])
+    try:
+        print("+", line)
+    except UnicodeEncodeError:
+        print("+", line.encode("utf-8", errors="replace").decode("ascii", errors="replace"))
     subprocess.run([str(part) for part in command], check=True)
 
 
@@ -314,17 +318,19 @@ def compile_resources(plugin: Path, proxy: Path, bridge_exe: Path) -> Path:
 
 
 def compile_installer(resources: Path, version_header: Path, version: str) -> Path:
+    ascii_output = BUILD_DIR / "ppl_installer_win64.exe"
     output = BUILD_DIR / f"脏鱼达芬奇项目路径锁-v{version}-Windows安装器.exe"
     run(
         [
             "cl", "/nologo", "/std:c++17", "/utf-8", "/EHsc", "/O2", "/MT",
             "/DUNICODE", "/D_UNICODE", f"/I{version_header.parent}", str(SRC_INSTALLER),
-            str(resources), f"/Fe:{output}", f"/Fo:{BUILD_DIR / 'win_installer_gui.obj'}",
+            str(resources), f"/Fe:{ascii_output}", f"/Fo:{BUILD_DIR / 'win_installer_gui.obj'}",
             "/link", "/SUBSYSTEM:WINDOWS", "/MANIFEST:NO",
             "user32.lib", "gdi32.lib", "shell32.lib", "comctl32.lib", "advapi32.lib", "ole32.lib",
             "gdiplus.lib", "dwmapi.lib", "uuid.lib",
         ]
     )
+    shutil.copy2(ascii_output, output)
     return output
 
 
@@ -343,6 +349,13 @@ def usage_text(version: str) -> str:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", default=RELEASE_DEFAULT, help="release version, e.g. 1.0.0")
     args = parser.parse_args()
