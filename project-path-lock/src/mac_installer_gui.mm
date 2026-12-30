@@ -244,7 +244,7 @@ static NSString *const kDefaultAppPath = @"/Applications/DaVinci Resolve/DaVinci
     titleLbl.textColor = [NSColor whiteColor];
     [content addSubview:titleLbl];
 
-    NSTextField *subLbl = [NSTextField labelWithString:@"自动锁定 10_Cache / 09_Output / 08_Subtitles · 外置盘离线防拉垃圾 · 插盘自动归位"];
+    NSTextField *subLbl = [NSTextField labelWithString:@"按全局目录模板自动锁定工作目录 · 外置盘离线保护 · 插盘自动归位"];
     subLbl.frame = NSMakeRect(94, 344, 446, 20);
     subLbl.font = [NSFont systemFontOfSize:12];
     subLbl.textColor = [NSColor colorWithWhite:0.72 alpha:1.0];

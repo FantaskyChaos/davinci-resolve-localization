@@ -3,9 +3,9 @@
 
 职责：
 1. 读取与原子保存 ~/Library/Application Support/ResolveProjectPathLock/config.json 与 bindings.json；
-2. 聚焦 02_Footages 的项目根目录自动反推（显式排除全局音效/BGM 与 Logo/图片库，支持模板项目跳过）；
+2. 基于用户全局目录模板中的主素材锚点反推项目根目录（显式排除全局音效/BGM 与 Logo/图片库，支持模板项目跳过）；
 3. 外置硬盘离线保护状态机（未插盘暂关 Render Cache 防本机拉垃圾，插盘无缝归位并恢复原缓存开关）；
-4. 同步 Working Folders（10_Cache/CacheClip、Proxy、Gallery）与交付页 TargetDir（09_Output）；
+4. 同步 Working Folders 与交付页导出目录；
 5. 扫描与清理本机残留孤儿缓存；
 6. 作为常驻 stdin/stdout JSON 行服务供 C++ 原生 Qt 插件调用，不占用任何网络端口。
 """
@@ -19,12 +19,22 @@ import sys
 import time
 from collections import Counter
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 # 允许直接作为独立脚本或模块导入
-SCRIPT_API_DEFAULT = "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting"
-SCRIPT_LIB_DEFAULT = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
+if sys.platform == "win32":
+    _PROGRAM_DATA = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
+    _PROGRAM_FILES = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+    SCRIPT_API_DEFAULT = os.path.join(
+        _PROGRAM_DATA, "Blackmagic Design", "DaVinci Resolve", "Support", "Developer", "Scripting"
+    )
+    SCRIPT_LIB_DEFAULT = os.path.join(
+        _PROGRAM_FILES, "Blackmagic Design", "DaVinci Resolve", "fusionscript.dll"
+    )
+else:
+    SCRIPT_API_DEFAULT = "/Library/Application Support/Blackmagic Design/DaVinci Resolve/Developer/Scripting"
+    SCRIPT_LIB_DEFAULT = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/Libraries/Fusion/fusionscript.so"
 
 AUDIO_EXTS = {
     ".mp3", ".wav", ".aac", ".flac", ".m4a", ".aif", ".aiff", ".ogg", ".wma", ".opus", ".caf",
@@ -47,7 +57,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "templateKeywords": ["模板", "Template", "template"],
     "ignoredProjectIds": [],
     "primaryFootageFolders": ["02_Footages", "02_Footage", "Footages", "Footage"],
-    "fallbackProjectFolders": ["05_VFX", "06_AI", "07_RInP", "08_Subtitles", "09_Output", "10_Cache"],
+    "fallbackProjectFolders": [],
     "subdirs": {
         "cacheClip": "10_Cache/CacheClip",
         "proxy": "10_Cache/Proxy",
@@ -55,12 +65,28 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "output": "09_Output",
         "subtitles": "08_Subtitles",
         "footages": "02_Footages",
+        "renderInPlace": "07_RInP",
+        "stillExport": "06_AI/IN",
+    },
+    "subdirEnabled": {
+        "cacheClip": True, "proxy": True, "gallery": True, "output": True,
+        "subtitles": True, "footages": True, "renderInPlace": True, "stillExport": True,
     },
 }
 
 
 def default_config_dir() -> Path:
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA", "").strip()
+        base = Path(appdata) if appdata else (Path.home() / "AppData" / "Roaming")
+        return base / "ResolveProjectPathLock"
     return Path.home() / "Library" / "Application Support" / "ResolveProjectPathLock"
+
+
+def default_local_cache_root() -> Path:
+    if sys.platform == "win32":
+        return Path.home() / "Videos" / "CacheClip"
+    return Path.home() / "Movies" / "CacheClip"
 
 
 def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
@@ -87,6 +113,34 @@ def deep_merge_defaults(user_cfg: dict[str, Any], defaults: dict[str, Any]) -> d
     return merged
 
 
+def normalize_relative_dir(value: Any, fallback: str) -> str:
+    """规范化模板内的相对目录，保留多级目录并防止首尾斜杠差异。"""
+    raw = str(value if value is not None else "").strip().replace("\\", "/").strip("/")
+    normalized = os.path.normpath(raw) if raw else ""
+    if not normalized or normalized in (".", "..") or normalized.startswith("../") or os.path.isabs(normalized):
+        return fallback
+    return normalized.replace(os.sep, "/")
+
+
+def normalize_config(user_cfg: dict[str, Any]) -> dict[str, Any]:
+    cfg = deep_merge_defaults(user_cfg, DEFAULT_CONFIG)
+    subdirs = cfg.get("subdirs") if isinstance(cfg.get("subdirs"), dict) else {}
+    for key, default in DEFAULT_CONFIG["subdirs"].items():
+        subdirs[key] = normalize_relative_dir(subdirs.get(key), default)
+    cfg["subdirs"] = subdirs
+    raw_enabled = cfg.get("subdirEnabled") if isinstance(cfg.get("subdirEnabled"), dict) else {}
+    cfg["subdirEnabled"] = {
+        key: (raw_enabled.get(key) if isinstance(raw_enabled.get(key), bool) else True)
+        for key in DEFAULT_CONFIG["subdirEnabled"]
+    }
+    legacy_primary = user_cfg.get("primaryFootageFolders") or []
+    user_subdirs = user_cfg.get("subdirs") if isinstance(user_cfg.get("subdirs"), dict) else {}
+    if "footages" not in user_subdirs and legacy_primary:
+        cfg["subdirs"]["footages"] = normalize_relative_dir(legacy_primary[0], DEFAULT_CONFIG["subdirs"]["footages"])
+    cfg["primaryFootageFolders"] = [cfg["subdirs"]["footages"]]
+    return cfg
+
+
 class ConfigStore:
     def __init__(self, base_dir: Path | None = None) -> None:
         self.base_dir = base_dir or default_config_dir()
@@ -102,10 +156,11 @@ class ConfigStore:
             try:
                 raw = json.loads(self.config_path.read_text(encoding="utf-8"))
                 if isinstance(raw, dict):
-                    self.config = deep_merge_defaults(raw, DEFAULT_CONFIG)
+                    self.config = normalize_config(raw)
             except Exception:
-                self.config = deep_merge_defaults({}, DEFAULT_CONFIG)
+                self.config = normalize_config({})
         else:
+            self.config = normalize_config({})
             self.save_config()
 
         if self.bindings_path.exists():
@@ -119,6 +174,7 @@ class ConfigStore:
                 self.bindings = {}
 
     def save_config(self) -> None:
+        self.config = normalize_config(self.config)
         atomic_write_json(self.config_path, self.config)
 
     def save_bindings(self) -> None:
@@ -137,9 +193,29 @@ class ConfigStore:
             self.save_bindings()
 
 
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
+_WIN_UNC_RE = re.compile(r"^(\\\\[^\\]+\\[^\\]+)")
+
+
+def _is_windows_style_path(path_str: str) -> bool:
+    return bool(_WIN_DRIVE_RE.match(path_str) or path_str.startswith("\\\\"))
+
+
+def _is_abs_media_path(path_str: str) -> bool:
+    if not path_str:
+        return False
+    return path_str.startswith("/") or _is_windows_style_path(path_str)
+
+
 def extract_volume_root(path_str: str) -> str:
-    """识别路径所在卷：外置盘返回 /Volumes/<盘名>，本机返回 /。"""
-    norm = os.path.normpath(path_str)
+    """识别路径所在卷：macOS 外置盘返回 /Volumes/<盘名>，Windows 返回盘符根目录或 UNC 共享根。"""
+    raw = (path_str or "").strip()
+    if _WIN_DRIVE_RE.match(raw):
+        return f"{raw[0].upper()}:\\"
+    m_unc = _WIN_UNC_RE.match(raw)
+    if m_unc:
+        return m_unc.group(1)
+    norm = os.path.normpath(raw)
     parts = Path(norm).parts
     if len(parts) >= 3 and parts[0] == "/" and parts[1] == "Volumes":
         return str(Path("/") / "Volumes" / parts[2])
@@ -147,14 +223,26 @@ def extract_volume_root(path_str: str) -> str:
 
 
 def is_external_volume(volume_root: str) -> bool:
-    return volume_root.startswith("/Volumes/") and volume_root != "/Volumes"
+    if not volume_root:
+        return False
+    if volume_root.startswith("/Volumes/") and volume_root != "/Volumes":
+        return True
+    if volume_root.startswith("\\\\"):
+        return True
+    if _WIN_DRIVE_RE.match(volume_root):
+        sys_drive = (os.environ.get("SYSTEMDRIVE", "C:") or "C:").rstrip("\\/").upper()
+        return volume_root[:2].upper() != sys_drive
+    return False
 
 
 def is_project_root_online(project_root: str, volume_root: str | None = None) -> bool:
     """判断项目根目录及其所在外置硬盘是否在线。"""
     vol = volume_root or extract_volume_root(project_root)
     if is_external_volume(vol):
-        if not os.path.ismount(vol) and not os.path.isdir(vol):
+        if sys.platform != "win32":
+            if not os.path.ismount(vol) and not os.path.isdir(vol):
+                return False
+        elif not os.path.isdir(vol):
             return False
     return os.path.isdir(project_root)
 
@@ -185,19 +273,27 @@ def _is_excluded_media_type(file_path: str, clip_type: str) -> bool:
     return False
 
 
-def _find_anchor_root(file_path: str, anchor_names_lower: set[str]) -> str | None:
+def _find_anchor_root(file_path: str, anchor_paths_lower: set[tuple[str, ...]]) -> str | None:
     """在路径组件中自下而上查找锚点目录，返回其上一级作为项目根目录。"""
-    p = Path(os.path.normpath(file_path))
+    is_win = _is_windows_style_path(file_path)
+    p = PureWindowsPath(file_path) if is_win else PurePosixPath(os.path.normpath(file_path))
     parts = p.parts
-    # 从文件父目录开始向上找（排除文件名本身，排除根 / 和 /Volumes/<vol>）
+    # 从文件父目录开始向上找（排除文件名本身，排除根 /、/Volumes/<vol>、或 Windows 盘符根 D:\）
     for idx in range(len(parts) - 2, 0, -1):
-        name_l = parts[idx].lower()
-        if name_l in anchor_names_lower:
-            candidate = Path(*parts[:idx])
-            cand_str = str(candidate)
-            # 防止误把 / 或 /Volumes 或 /Volumes/<盘名> 当作项目根
-            if cand_str in ("/", "/Volumes") or (len(candidate.parts) == 3 and candidate.parts[1] == "Volumes"):
+        for anchor in anchor_paths_lower:
+            start = idx - len(anchor) + 1
+            if start < 1 or tuple(part.casefold() for part in parts[start:idx + 1]) != anchor:
                 continue
+            candidate = PureWindowsPath(*parts[:start]) if is_win else PurePosixPath(*parts[:start])
+            cand_str = str(candidate)
+            if is_win:
+                # 防止把盘符根 (D:\) 或 UNC 根 (\\server\share\) 当作项目根
+                if len(candidate.parts) <= 1:
+                    continue
+            else:
+                # 防止误把 / 或 /Volumes 或 /Volumes/<盘名> 当作项目根
+                if cand_str in ("/", "/Volumes") or (len(candidate.parts) == 3 and candidate.parts[1] == "Volumes"):
+                    continue
             return cand_str
     return None
 
@@ -211,20 +307,25 @@ def infer_project_root(
     返回: (project_root_or_none, reason)
     规则：
     1. 显式排除纯音频（全局 BGM/音效库）与图片/Logo（全局素材库）；
-    2. 第一优先级：路径命中 primaryFootageFolders（默认 02_Footages 等），按命中票数多数胜出；
-    3. 第二优先级：路径命中 fallbackProjectFolders（05_VFX/06_AI/07_RInP/08_Subtitles/09_Output/10_Cache），多数胜出；
-    4. 绝不拿全局音效库或不明路径乱猜，若均未命中则返回 None 等待拖入 02_Footages 或手动绑定。
+    2. 第一优先级：路径命中全局模板配置的主素材锚点目录，按命中票数多数胜出；
+    3. 只依据配置的主素材锚点判断项目根目录；
+    4. 绝不拿全局音效库或不明路径乱猜，若未命中则返回 None 等待素材命中锚点或手动绑定。
     """
-    primary_names = {s.strip().lower() for s in (config.get("primaryFootageFolders") or []) if s.strip()}
-    fallback_names = {s.strip().lower() for s in (config.get("fallbackProjectFolders") or []) if s.strip()}
-
+    enabled = config.get("subdirEnabled") or {}
+    if enabled.get("footages", True) is False:
+        return None, "footages_disabled"
+    configured_anchor = (config.get("subdirs") or {}).get("footages")
+    primary_values = [configured_anchor] if configured_anchor else (config.get("primaryFootageFolders") or [])
+    primary_names = {
+        tuple(part.casefold() for part in normalize_relative_dir(s, "").split("/") if part)
+        for s in primary_values if str(s).strip()
+    }
     primary_votes: Counter[str] = Counter()
-    fallback_votes: Counter[str] = Counter()
 
     for clip in clips:
         fp = (clip.get("filePath") or "").strip()
         ct = (clip.get("type") or "").strip()
-        if not fp or not fp.startswith("/"):
+        if not _is_abs_media_path(fp):
             continue
         if _is_excluded_media_type(fp, ct):
             continue
@@ -234,25 +335,164 @@ def infer_project_root(
             primary_votes[root] += 1
             continue
 
-        fb_root = _find_anchor_root(fp, fallback_names)
-        if fb_root:
-            fallback_votes[fb_root] += 1
-
     if primary_votes:
         best_root, count = primary_votes.most_common(1)[0]
         return best_root, f"matched_primary_footage({count})"
 
-    if fallback_votes:
-        best_root, count = fallback_votes.most_common(1)[0]
-        return best_root, f"matched_fallback_folder({count})"
+    return None, "waiting_for_primary_footage_anchor"
 
-    return None, "waiting_for_02_footages"
+
+def _is_global_library_path(file_path: str) -> bool:
+    """排除常见的全局音效、图片与模板素材库路径。"""
+    parts = {part.casefold() for part in Path(file_path).parts}
+    markers = {
+        "音效", "音效库", "全局音效", "声音", "声音库", "音频", "音乐", "bgm", "sfx",
+        "sound effects", "sound-effects", "sounds", "audio", "music", "effects",
+        "logo", "logos", "图片库", "图片素材库", "全局图片", "图像库", "素材库",
+        "模板", "template", "templates",
+    }
+    return bool(parts & markers)
+
+
+def scan_external_media(
+    clips: list[dict[str, str]], project_root: str, max_items: int = 200,
+) -> list[str]:
+    """返回在线、位于项目根目录之外且不属于全局库的媒体路径。"""
+    root = os.path.realpath(project_root)
+    found: list[str] = []
+    seen: set[str] = set()
+    for clip in clips:
+        raw = (clip.get("filePath") or "").strip()
+        if not raw or not os.path.isabs(raw) or not os.path.exists(raw):
+            continue
+        path = os.path.realpath(raw)
+        try:
+            if os.path.commonpath((root, path)) == root:
+                continue
+        except ValueError:
+            pass
+        if _is_global_library_path(path) or path in seen:
+            continue
+        seen.add(path)
+        found.append(path)
+        if len(found) >= max_items:
+            break
+    return found
+
+
+def _unique_dest_path(target_dir: Path, filename: str) -> Path:
+    candidate = target_dir / filename
+    if not candidate.exists():
+        return candidate
+    stem = candidate.stem
+    suffix = candidate.suffix
+    idx = 1
+    while True:
+        alt = target_dir / f"{stem}_{idx}{suffix}"
+        if not alt.exists():
+            return alt
+        idx += 1
+
+
+def _safe_move_file(src: Path, dest: Path) -> None:
+    """安全移动文件：跨卷时先拷贝并校验大小再删除原件。"""
+    try:
+        src_dev = src.stat().st_dev
+        dst_dev = dest.parent.stat().st_dev
+        if src_dev == dst_dev:
+            shutil.move(str(src), str(dest))
+            return
+    except OSError:
+        pass
+    src_size = src.stat().st_size
+    shutil.copy2(str(src), str(dest))
+    if not dest.exists() or dest.stat().st_size != src_size:
+        raise OSError(f"copy verification failed for {dest}")
+    try:
+        src.unlink()
+    except OSError:
+        pass
+
+
+def relocate_external_media(
+    project: Any,
+    project_root: str,
+    target_dir: str,
+    files: list[str] | None = None,
+) -> dict[str, Any]:
+    """将项目外散落素材移动至目标目录，并在达芬奇媒体池中自动重链接。"""
+    dest_dir = Path(os.path.normpath(target_dir))
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    mp = project.GetMediaPool() if project else None
+    root_folder = mp.GetRootFolder() if mp else None
+    if not root_folder:
+        return {"ok": False, "error": "media_pool_unavailable"}
+
+    clip_entries: list[tuple[Any, str]] = []
+    stack = [root_folder]
+    while stack and len(clip_entries) < 800:
+        folder = stack.pop()
+        try:
+            for c in folder.GetClipList() or []:
+                fp = str(c.GetClipProperty("File Path") or "").strip()
+                if fp:
+                    clip_entries.append((c, fp))
+            for sf in folder.GetSubFolderList() or []:
+                stack.append(sf)
+        except Exception:
+            continue
+
+    if files is not None:
+        target_set = {os.path.realpath(f) for f in files if f and os.path.exists(f)}
+    else:
+        raw_clips = [{"filePath": fp, "type": ""} for _, fp in clip_entries]
+        target_set = {os.path.realpath(f) for f in scan_external_media(raw_clips, project_root)}
+
+    moved_map: dict[str, str] = {}
+    failed: list[str] = []
+    for src_real in sorted(target_set):
+        src_path = Path(src_real)
+        if not src_path.is_file():
+            continue
+        dest_path = _unique_dest_path(dest_dir, src_path.name)
+        try:
+            _safe_move_file(src_path, dest_path)
+            moved_map[src_real] = str(dest_path)
+        except Exception:
+            failed.append(str(src_path))
+
+    relinked_count = 0
+    for clip_obj, fp in clip_entries:
+        try:
+            real_fp = os.path.realpath(fp)
+        except OSError:
+            continue
+        new_fp = moved_map.get(real_fp)
+        if new_fp and hasattr(clip_obj, "ReplaceClip"):
+            try:
+                if clip_obj.ReplaceClip(new_fp):
+                    relinked_count += 1
+            except Exception:
+                pass
+
+    return {
+        "ok": True,
+        "targetDir": str(dest_dir),
+        "movedCount": len(moved_map),
+        "relinkedCount": relinked_count,
+        "failed": failed,
+    }
 
 
 def resolve_project_subdirs(project_root: str, config: dict[str, Any], binding: dict[str, Any] | None = None) -> dict[str, str]:
-    base_subdirs = dict(config.get("subdirs") or DEFAULT_CONFIG["subdirs"])
+    base_subdirs = dict(DEFAULT_CONFIG["subdirs"])
+    configured = config.get("subdirs") if isinstance(config.get("subdirs"), dict) else {}
+    base_subdirs.update(configured)
     if binding and isinstance(binding.get("customSubdirs"), dict):
         base_subdirs.update(binding["customSubdirs"])
+    for key, default in DEFAULT_CONFIG["subdirs"].items():
+        base_subdirs[key] = normalize_relative_dir(base_subdirs.get(key), default)
     root_path = Path(project_root)
     return {
         "cacheClip": str(root_path / base_subdirs.get("cacheClip", "10_Cache/CacheClip")),
@@ -261,6 +501,8 @@ def resolve_project_subdirs(project_root: str, config: dict[str, Any], binding: 
         "output": str(root_path / base_subdirs.get("output", "09_Output")),
         "subtitles": str(root_path / base_subdirs.get("subtitles", "08_Subtitles")),
         "footages": str(root_path / base_subdirs.get("footages", "02_Footages")),
+        "renderInPlace": str(root_path / base_subdirs["renderInPlace"]),
+        "stillExport": str(root_path / base_subdirs["stillExport"]),
     }
 
 
@@ -306,8 +548,8 @@ def _dir_size_bytes(path: Path) -> int:
 
 
 def scan_orphan_local_caches(store: ConfigStore, local_cache_root: Path | None = None) -> list[dict[str, Any]]:
-    """扫描本机 ~/Movies/CacheClip 中属于“已绑定外置硬盘项目”的残留缓存目录。"""
-    cache_root = local_cache_root or (Path.home() / "Movies" / "CacheClip")
+    """扫描本机默认缓存目录中属于“已绑定外置硬盘项目”的残留缓存目录。"""
+    cache_root = local_cache_root or default_local_cache_root()
     if not cache_root.is_dir():
         return []
     results: list[dict[str, Any]] = []
@@ -333,7 +575,7 @@ def clean_orphan_local_caches(
     project_ids: list[str] | None = None,
     local_cache_root: Path | None = None,
 ) -> dict[str, Any]:
-    cache_root = local_cache_root or (Path.home() / "Movies" / "CacheClip")
+    cache_root = local_cache_root or default_local_cache_root()
     items = scan_orphan_local_caches(store, cache_root)
     allowed = set(project_ids) if project_ids is not None else None
     removed = []
@@ -365,6 +607,7 @@ class SyncOutcome:
     project_root: str = ""
     volume_root: str = ""
     subdirs: dict[str, str] = field(default_factory=dict)
+    subdir_enabled: dict[str, bool] = field(default_factory=lambda: dict(DEFAULT_CONFIG["subdirEnabled"]))
     changed_settings: list[str] = field(default_factory=list)
     toast: str = ""
     error: str = ""
@@ -379,6 +622,7 @@ class SyncOutcome:
             "projectRoot": self.project_root,
             "volumeRoot": self.volume_root,
             "subdirs": self.subdirs,
+            "subdirEnabled": self.subdir_enabled,
             "changedSettings": self.changed_settings,
             "toast": self.toast,
             "error": self.error,
@@ -415,32 +659,34 @@ class PathLockEngine:
         deliver_manual_override: bool = False,
     ) -> SyncOutcome:
         cfg = self.store.config
+        enabled_dirs = cfg.get("subdirEnabled", DEFAULT_CONFIG["subdirEnabled"])
         if not cfg.get("enabled", True):
-            return SyncOutcome(status="disabled")
+            return SyncOutcome(status="disabled", subdir_enabled=dict(enabled_dirs))
 
         if resolve is None:
-            return SyncOutcome(ok=False, status="no_project", error="resolve_not_connected")
+            return SyncOutcome(ok=False, status="no_project", error="resolve_not_connected", subdir_enabled=dict(enabled_dirs))
 
         try:
             pm = resolve.GetProjectManager()
             proj = pm.GetCurrentProject() if pm else None
         except Exception as exc:
-            return SyncOutcome(ok=False, status="no_project", error=str(exc))
+            return SyncOutcome(ok=False, status="no_project", error=str(exc), subdir_enabled=dict(enabled_dirs))
 
         if not proj:
-            return SyncOutcome(status="no_project")
+            return SyncOutcome(status="no_project", subdir_enabled=dict(enabled_dirs))
 
         try:
             proj_name = str(proj.GetName() or "")
             proj_id = str(proj.GetUniqueId() if hasattr(proj, "GetUniqueId") else proj_name)
             current_page = str(resolve.GetCurrentPage() or "")
         except Exception as exc:
-            return SyncOutcome(ok=False, status="no_project", error=str(exc))
+            return SyncOutcome(ok=False, status="no_project", error=str(exc), subdir_enabled=dict(enabled_dirs))
 
         out = SyncOutcome(
             project_id=proj_id,
             project_name=proj_name,
             current_page=current_page,
+            subdir_enabled=dict(enabled_dirs),
         )
 
         # 1. 模板项目跳过
@@ -451,6 +697,7 @@ class PathLockEngine:
         # 2. 查找已有绑定，或动态反推
         binding = self.store.get_binding(proj_id)
         newly_bound = False
+        automatically_relinked = False
 
         if binding is None:
             if not cfg.get("autoInferEnabled", True):
@@ -480,6 +727,26 @@ class PathLockEngine:
 
         project_root = str(binding.get("projectRoot") or "")
         volume_root = str(binding.get("volumeRoot") or extract_volume_root(project_root))
+
+        # 已绑定根目录离线时，仅用磁盘上真实存在的媒体路径尝试换绑。
+        # infer_project_root 仍要求命中配置的主素材锚点，因此普通散落文件不会改写绑定。
+        if not os.path.isdir(project_root) and cfg.get("autoInferEnabled", True) and enabled_dirs.get("footages", True):
+            online_clips = [
+                clip for clip in collect_media_pool_clips(proj)
+                if (clip.get("filePath") or "").strip()
+                and os.path.isfile(str(clip.get("filePath") or "").strip())
+            ]
+            inferred_root, reason = infer_project_root(online_clips, cfg)
+            if inferred_root and os.path.isdir(inferred_root) and os.path.normpath(inferred_root) != os.path.normpath(project_root):
+                binding["projectRoot"] = inferred_root
+                binding["volumeRoot"] = extract_volume_root(inferred_root)
+                binding["source"] = f"auto_relink:{reason}"
+                binding["updatedAt"] = int(time.time())
+                self.store.set_binding(proj_id, binding)
+                project_root = inferred_root
+                volume_root = str(binding["volumeRoot"])
+                automatically_relinked = True
+
         out.project_root = project_root
         out.volume_root = volume_root
         out.subdirs = resolve_project_subdirs(project_root, cfg, binding)
@@ -509,21 +776,31 @@ class PathLockEngine:
 
         # 4. 在线状态：确保目录存在并同步 Working Folders
         out.status = "online"
+        for key in ("renderInPlace", "stillExport"):
+            if not enabled_dirs.get(key, True):
+                continue
+            try:
+                os.makedirs(out.subdirs[key], exist_ok=True)
+            except OSError:
+                pass
         was_offline_protected = bool(binding.get("offlineProtected", False))
 
         if cfg.get("lockWorkingFolders", True):
-            for key in ("cacheClip", "proxy", "gallery", "output"):
+            for key in ("cacheClip", "proxy", "gallery", "output", "renderInPlace"):
+                if not enabled_dirs.get(key, True):
+                    continue
                 target_dir = out.subdirs[key]
                 try:
                     os.makedirs(target_dir, exist_ok=True)
                 except OSError:
                     pass
 
-            desired_settings = [
-                ("perfCacheClipsLocation", out.subdirs["cacheClip"]),
-                ("colorGalleryStillsLocation", out.subdirs["gallery"]),
-            ]
-            if cfg.get("syncProxyLocation", True):
+            desired_settings = []
+            if enabled_dirs.get("cacheClip", True):
+                desired_settings.append(("perfCacheClipsLocation", out.subdirs["cacheClip"]))
+            if enabled_dirs.get("gallery", True):
+                desired_settings.append(("colorGalleryStillsLocation", out.subdirs["gallery"]))
+            if enabled_dirs.get("proxy", True) and cfg.get("syncProxyLocation", True):
                 desired_settings.append(("projectMediaLocation", out.subdirs["proxy"]))
 
             for skey, sval in desired_settings:
@@ -548,14 +825,19 @@ class PathLockEngine:
                 except Exception:
                     pass
             vol_label = Path(volume_root).name if is_external_volume(volume_root) else Path(project_root).name
-            out.toast = f"硬盘「{vol_label}」已归位：缓存已自动切回项目目录并恢复渲染缓存"
+            if automatically_relinked:
+                out.toast = f"检测到素材已迁移，项目已自动换绑到「{project_root}」，目录同步并恢复渲染缓存"
+            else:
+                out.toast = f"硬盘「{vol_label}」已归位：缓存已自动切回项目目录并恢复渲染缓存"
+        elif automatically_relinked:
+            out.toast = f"检测到素材已迁移，项目已自动换绑到「{project_root}」，目录已同步"
         elif newly_bound:
             out.toast = f"已自动绑定项目目录：{Path(project_root).name}"
 
         # 6. 交付页导出目录锁定（严格仅在用户已处于 deliver 页面且非手动 Browse 放行时执行！）
         # 注意：达芬奇官方 API 在非 deliver 页面调用 SetRenderSettings 会强制把界面切到交付页，
         # 因此无论 force 是否为 True，非 deliver 页面严禁调用 SetRenderSettings！
-        if cfg.get("lockDeliverOutput", True) and not deliver_manual_override:
+        if enabled_dirs.get("output", True) and cfg.get("lockDeliverOutput", True) and not deliver_manual_override:
             if current_page.lower() == "deliver":
                 target_output = out.subdirs["output"]
                 try:
@@ -576,6 +858,12 @@ def connect_resolve() -> Any:
     if modules_dir not in sys.path:
         sys.path.insert(0, modules_dir)
     os.environ.setdefault("RESOLVE_SCRIPT_API", api_root)
+    if sys.platform == "win32":
+        install_dir = os.environ.get("RESOLVE_INSTALL_DIR", "").strip()
+        if install_dir:
+            candidate_lib = os.path.join(install_dir, "fusionscript.dll")
+            if os.path.isfile(candidate_lib):
+                os.environ.setdefault("RESOLVE_SCRIPT_LIB", candidate_lib)
     os.environ.setdefault("RESOLVE_SCRIPT_LIB", SCRIPT_LIB_DEFAULT)
     try:
         import DaVinciResolveScript as dvr  # type: ignore
@@ -585,6 +873,13 @@ def connect_resolve() -> Any:
 
 
 def serve_stdio() -> int:
+    for stream in (sys.stdin, sys.stdout):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     store = ConfigStore()
     engine = PathLockEngine(store)
     resolve_obj = None
@@ -662,6 +957,38 @@ def serve_stdio() -> int:
             elif cmd == "scan_orphans":
                 store.reload()
                 payload = {"ok": True, "items": scan_orphan_local_caches(store)}
+            elif cmd == "scan_external_media":
+                store.reload()
+                pid = str(req.get("projectId") or "")
+                binding = store.get_binding(pid) if pid else None
+                if resolve_obj is None or binding is None:
+                    payload = {"ok": False, "error": "project_not_bound"}
+                else:
+                    proj = resolve_obj.GetProjectManager().GetCurrentProject()
+                    root = str(binding.get("projectRoot") or "")
+                    if not proj or not root:
+                        payload = {"ok": False, "error": "project_not_bound"}
+                    else:
+                        all_items = scan_external_media(collect_media_pool_clips(proj), root, max_items=201)
+                        items = all_items[:200]
+                        payload = {"ok": True, "projectRoot": root, "count": len(items), "items": items,
+                                   "truncated": len(all_items) > len(items)}
+            elif cmd == "relocate_external_media":
+                store.reload()
+                pid = str(req.get("projectId") or "")
+                binding = store.get_binding(pid) if pid else None
+                if resolve_obj is None or binding is None:
+                    payload = {"ok": False, "error": "project_not_bound"}
+                else:
+                    proj = resolve_obj.GetProjectManager().GetCurrentProject()
+                    root = str(binding.get("projectRoot") or "")
+                    if not proj or not root:
+                        payload = {"ok": False, "error": "project_not_bound"}
+                    else:
+                        subdirs = resolve_project_subdirs(root, store.config, binding)
+                        target_dir = str(req.get("targetDir") or "").strip() or subdirs["footages"]
+                        req_files = req.get("files") if isinstance(req.get("files"), list) else None
+                        payload = relocate_external_media(proj, root, target_dir, req_files)
             elif cmd == "clean_orphans":
                 store.reload()
                 ids = req.get("projectIds")

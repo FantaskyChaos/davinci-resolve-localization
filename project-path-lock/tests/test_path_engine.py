@@ -23,6 +23,10 @@ class FakeClip:
             return self._ct
         return ""
 
+    def ReplaceClip(self, new_path: str) -> bool:
+        self._fp = new_path
+        return True
+
 
 class FakeFolder:
     def __init__(self, name: str, clips=None, subfolders=None) -> None:
@@ -106,6 +110,151 @@ class FakeResolve:
 
 
 class TestPathEngine(unittest.TestCase):
+    def test_subdir_enabled_defaults_and_legacy_normalization(self) -> None:
+        keys = {"cacheClip", "proxy", "gallery", "output", "subtitles", "footages", "renderInPlace", "stillExport"}
+        for cfg in (rpb.normalize_config({}), rpb.normalize_config({"subdirs": {"output": "Exports"}})):
+            self.assertEqual(set(cfg["subdirEnabled"]), keys)
+            self.assertTrue(all(value is True for value in cfg["subdirEnabled"].values()))
+        normalized = rpb.normalize_config({"subdirEnabled": {"proxy": False, "output": "false"}})
+        self.assertIs(normalized["subdirEnabled"]["proxy"], False)
+        self.assertIs(normalized["subdirEnabled"]["output"], True)
+
+    def test_disabled_subdirs_are_not_created_or_written_and_footages_does_not_infer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "Project"
+            root.mkdir()
+            store = rpb.ConfigStore(Path(td) / "cfg")
+            store.config["subdirEnabled"].update({
+                "proxy": False, "output": False, "footages": False,
+                "renderInPlace": False, "stillExport": False,
+            })
+            store.save_config()
+            project = FakeProject("disabled", "Project", FakeFolder("Master", [
+                FakeClip(str(root / "02_Footages/a.mov"), "Video + Audio")
+            ]))
+            engine = rpb.PathLockEngine(store, online_checker=lambda r, v: Path(r).is_dir())
+            result = engine.sync_once(FakeResolve(project, page="deliver"))
+            self.assertEqual(result.status, "unbound")
+            self.assertEqual(result.subdir_enabled["footages"], False)
+            self.assertEqual(result.to_dict()["subdirEnabled"], store.config["subdirEnabled"])
+            self.assertFalse(store.get_binding("disabled"))
+
+            # Bind explicitly to verify the other disabled paths are omitted while enabled paths remain active.
+            engine.bind_project_manually("disabled", "Project", str(root))
+            result = engine.sync_once(FakeResolve(project, page="deliver"), force=True)
+            for key in ("proxy", "output", "renderInPlace", "stillExport"):
+                self.assertFalse(Path(result.subdirs[key]).exists(), key)
+            self.assertTrue(Path(result.subdirs["cacheClip"]).is_dir())
+            self.assertTrue(Path(result.subdirs["gallery"]).is_dir())
+            self.assertEqual(project.settings["perfCacheClipsLocation"], result.subdirs["cacheClip"])
+            self.assertNotEqual(project.settings["projectMediaLocation"], result.subdirs["proxy"])
+            self.assertEqual(project.settings["colorGalleryStillsLocation"], result.subdirs["gallery"])
+            self.assertNotIn("TargetDir", project.render_settings)
+
+    def test_still_export_default_and_legacy_config_fallback(self) -> None:
+        self.assertEqual(rpb.normalize_config({})["subdirs"]["stillExport"], "06_AI/IN")
+        legacy = {"subdirs": {"output": "Exports"}}
+        self.assertEqual(rpb.normalize_config(legacy)["subdirs"]["stillExport"], "06_AI/IN")
+        self.assertEqual(rpb.resolve_project_subdirs("/Project", legacy)["stillExport"], "/Project/06_AI/IN")
+
+    def test_still_export_global_path_normalization_and_creation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td) / "cfg"
+            store = rpb.ConfigStore(cfg_dir)
+            store.config["subdirs"]["stillExport"] = "\\静帧\\AI Input//Frames/"
+            store.config["lockWorkingFolders"] = False
+            store.save_config()
+            reloaded = rpb.ConfigStore(cfg_dir)
+            self.assertEqual(reloaded.config["subdirs"]["stillExport"], "静帧/AI Input/Frames")
+            engine = rpb.PathLockEngine(reloaded, online_checker=lambda root, volume: Path(root).is_dir())
+            for name in ("Project A", "项目 B"):
+                root = Path(td) / name
+                root.mkdir()
+                project = FakeProject(f"uid-{name}", name, FakeFolder("Master", [
+                    FakeClip(str(root / "02_Footages/a.mov"), "Video + Audio")
+                ]))
+                result = engine.sync_once(FakeResolve(project))
+                expected = root / "静帧/AI Input/Frames"
+                self.assertEqual(result.status, "online")
+                self.assertEqual(result.subdirs["stillExport"], str(expected))
+                self.assertTrue(expected.is_dir())
+
+    def test_render_in_place_default_and_legacy_config_fallback(self) -> None:
+        self.assertEqual(rpb.normalize_config({})["subdirs"]["renderInPlace"], "07_RInP")
+        old_cfg = rpb.normalize_config({"subdirs": {"output": "Exports"}})
+        self.assertEqual(old_cfg["subdirs"]["renderInPlace"], "07_RInP")
+        self.assertEqual(rpb.resolve_project_subdirs("/Project", {"subdirs": {}})["renderInPlace"], "/Project/07_RInP")
+
+    def test_render_in_place_custom_global_directory_and_creation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td) / "cfg"
+            store = rpb.ConfigStore(cfg_dir)
+            store.config["subdirs"]["footages"] = "Footage/Raw"
+            store.config["subdirs"]["renderInPlace"] = "渲染/Renders In Place"
+            store.save_config()
+            reloaded = rpb.ConfigStore(cfg_dir)
+
+            results = []
+            for name in ("Project A", "Project B"):
+                root = Path(td) / name
+                root.mkdir()
+                project = FakeProject(f"uid-{name}", name, FakeFolder("Master", [
+                    FakeClip(str(root / "Footage/Raw/a.mov"), "Video + Audio")
+                ]))
+                engine = rpb.PathLockEngine(reloaded, online_checker=lambda project_root, volume: Path(project_root).is_dir())
+                result = engine.sync_once(FakeResolve(project))
+                results.append(result)
+                self.assertEqual(result.subdirs["renderInPlace"], str(root / "渲染/Renders In Place"))
+                self.assertTrue((root / "渲染/Renders In Place").is_dir())
+            self.assertEqual(results[0].subdirs["renderInPlace"].split("/")[-2:], ["渲染", "Renders In Place"])
+
+    def test_render_in_place_normalizes_separators(self) -> None:
+        cfg = rpb.normalize_config({"subdirs": {"renderInPlace": "\\交付\\RINP\\"}})
+        self.assertEqual(cfg["subdirs"]["renderInPlace"], "交付/RINP")
+
+    def test_custom_primary_anchor_inference_unicode_english_and_nested(self) -> None:
+        cases = ["素材", "My Footage", "Footage/Raw"]
+        for anchor in cases:
+            with self.subTest(anchor=anchor):
+                cfg = rpb.normalize_config({"subdirs": {"footages": f"/{anchor}/"}})
+                root = "/Volumes/Media/项目 A"
+                clip = {"filePath": f"{root}/{anchor}/Cam A/clip.mov", "type": "视频 + 音频"}
+                self.assertEqual(rpb.infer_project_root([clip], cfg)[0], root)
+                self.assertEqual(cfg["primaryFootageFolders"], [anchor])
+
+    def test_saved_global_template_applies_to_unbound_projects(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            store = rpb.ConfigStore(Path(td) / "cfg")
+            store.config["subdirs"]["footages"] = "Footage/Raw"
+            store.config["subdirs"]["output"] = "Exports/Final"
+            store.config["autoInferEnabled"] = True
+            store.save_config()
+            # Simulate another project/engine and a fresh Resolve process.
+            reloaded = rpb.ConfigStore(Path(td) / "cfg")
+            root = Path(td) / "Project B"
+            root.mkdir()
+            project = FakeProject("uid-global", "Project B", FakeFolder("Master", [
+                FakeClip(str(root / "Footage/Raw/a.mov"), "Video + Audio")
+            ]))
+            engine = rpb.PathLockEngine(reloaded, online_checker=lambda r, v: Path(r).is_dir())
+            result = engine.sync_once(FakeResolve(project))
+            self.assertEqual(result.status, "online")
+            self.assertEqual(result.project_root, str(root))
+            self.assertEqual(result.subdirs["output"], str(root / "Exports/Final"))
+
+    def test_legacy_config_without_subdirs_remains_compatible(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td) / "cfg"
+            cfg_dir.mkdir()
+            (cfg_dir / "config.json").write_text('{"primaryFootageFolders":["My Media/Raw"],"autoInferEnabled":false}', encoding="utf-8")
+            store = rpb.ConfigStore(cfg_dir)
+            self.assertEqual(store.config["subdirs"]["footages"], "My Media/Raw")
+            self.assertEqual(store.config["primaryFootageFolders"], ["My Media/Raw"])
+            self.assertFalse(store.config["autoInferEnabled"])
+            self.assertEqual(rpb.infer_project_root([
+                {"filePath": "/Volumes/Disk/P/My Media/Raw/a.mov", "type": "video"}
+            ], store.config)[0], "/Volumes/Disk/P")
+
     def test_infer_ignores_global_audio_photo_and_finds_02_footages(self) -> None:
         clips = [
             {"filePath": "/Volumes/Guyi/【00000000】素材/音效/Whoosh.mp3", "type": "音频"},
@@ -180,6 +329,72 @@ class TestPathEngine(unittest.TestCase):
             self.assertEqual(proj.render_settings, {})
             self.assertIn("已归位", r2.toast)
 
+    def test_offline_project_relinks_to_existing_media_root_and_restores_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            old_root = base / "Disconnected" / "Project"
+            new_root = base / "Mounted" / "Project"
+            footage = new_root / "02_Footages" / "clip.mov"
+            footage.parent.mkdir(parents=True)
+            footage.write_bytes(b"media")
+            store = rpb.ConfigStore(base / "cfg")
+            store.set_binding("uid-relink", {
+                "projectName": "Relink Project", "projectRoot": str(old_root),
+                "volumeRoot": str(old_root.parent), "offlineProtected": True,
+                "savedRenderCacheMode": "user", "customSubdirs": {"output": "Exports"},
+            })
+            proj = FakeProject("uid-relink", "Relink Project", FakeFolder("Master", [
+                FakeClip(str(footage), "Video + Audio"),
+            ]), {"perfRenderCacheMode": "none"})
+            engine = rpb.PathLockEngine(store)
+            result = engine.sync_once(FakeResolve(proj))
+
+            self.assertEqual(result.status, "online")
+            self.assertEqual(result.project_root, str(new_root))
+            self.assertIn("自动换绑", result.toast)
+            self.assertEqual(proj.settings["perfRenderCacheMode"], "user")
+            self.assertEqual(proj.settings["perfCacheClipsLocation"], str(new_root / "10_Cache/CacheClip"))
+            self.assertEqual(proj.settings["colorGalleryStillsLocation"], str(new_root / "10_Cache/Gallery"))
+            self.assertEqual(proj.settings["projectMediaLocation"], str(new_root / "10_Cache/Proxy"))
+            self.assertEqual(result.subdirs["output"], str(new_root / "Exports"))
+            self.assertFalse(store.get_binding("uid-relink")["offlineProtected"])
+
+    def test_offline_project_keeps_original_binding_when_media_stays_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            old_root = base / "Disconnected" / "Project"
+            store = rpb.ConfigStore(base / "cfg")
+            store.set_binding("uid-still-offline", {
+                "projectName": "Offline Project", "projectRoot": str(old_root),
+                "volumeRoot": str(old_root.parent), "offlineProtected": False,
+            })
+            clip_path = old_root / "02_Footages" / "offline.mov"
+            proj = FakeProject("uid-still-offline", "Offline Project", FakeFolder("Master", [
+                FakeClip(str(clip_path), "Video + Audio"),
+            ]))
+            result = rpb.PathLockEngine(store).sync_once(FakeResolve(proj))
+            self.assertEqual(result.status, "offline_protected")
+            self.assertEqual(result.project_root, str(old_root))
+            self.assertEqual(store.get_binding("uid-still-offline")["projectRoot"], str(old_root))
+            self.assertTrue(store.get_binding("uid-still-offline")["offlineProtected"])
+            self.assertEqual(proj.settings["perfRenderCacheMode"], "none")
+
+    def test_scan_external_media_filters_project_and_global_libraries(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            root = base / "Project"
+            inside = root / "02_Footages" / "inside.mov"
+            desktop = base / "Desktop" / "loose.mov"
+            downloads = base / "Downloads" / "loose.wav"
+            global_audio = base / "Shared" / "音效" / "hit.mp4"
+            global_image = base / "Shared" / "图片库" / "logo.png"
+            for path in (inside, desktop, downloads, global_audio, global_image):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"media")
+            clips = [{"filePath": str(path), "type": "Video + Audio"} for path in
+                     (inside, desktop, downloads, global_audio, global_image)]
+            self.assertEqual(rpb.scan_external_media(clips, str(root)), [str(desktop.resolve()), str(downloads.resolve())])
+
     def test_scan_and_clean_orphan_local_caches(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
@@ -201,6 +416,51 @@ class TestPathEngine(unittest.TestCase):
             cleaned = rpb.clean_orphan_local_caches(store, ["uuid-ext-999"], local_cache)
             self.assertEqual(cleaned["removedCount"], 1)
             self.assertFalse(orphan.exists())
+
+    def test_relocate_external_media_moves_and_relinks_with_unique_names(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            proj_root = td_path / "Proj"
+            footage_dir = proj_root / "02_Footages"
+            footage_dir.mkdir(parents=True)
+            (footage_dir / "ext.mov").write_bytes(b"existing")
+
+            ext_file = td_path / "Desktop" / "ext.mov"
+            ext_file.parent.mkdir(parents=True)
+            ext_file.write_bytes(b"new_external_data")
+
+            clip = FakeClip(str(ext_file), "Video + Audio")
+            proj = FakeProject("uid-reloc", "Proj", FakeFolder("Master", [clip]))
+
+            res = rpb.relocate_external_media(proj, str(proj_root), str(footage_dir), [str(ext_file)])
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["movedCount"], 1)
+            self.assertEqual(res["relinkedCount"], 1)
+            self.assertFalse(ext_file.exists())
+            expected = footage_dir / "ext_1.mov"
+            self.assertTrue(expected.is_file())
+            self.assertEqual(clip.GetClipProperty("File Path"), str(expected))
+
+    def test_windows_drive_and_unc_inference_and_volume_detection(self) -> None:
+        self.assertEqual(rpb.extract_volume_root(r"D:\Projects\ProjA\02_Footages\a.mov"), "D:\\")
+        self.assertEqual(rpb.extract_volume_root(r"\\NAS01\Media\ProjA\02_Footages\a.mov"), r"\\NAS01\Media")
+        self.assertFalse(rpb.is_external_volume("C:\\"))
+        self.assertTrue(rpb.is_external_volume("D:\\"))
+        self.assertTrue(rpb.is_external_volume(r"\\NAS01\Media"))
+
+        clips = [
+            {"filePath": r"C:\Global\音效\whoosh.wav", "type": "音频"},
+            {"filePath": r"E:\20261230_商业短片\02_Footages\CamA\A001.mov", "type": "Video + Audio"},
+            {"filePath": r"E:\20261230_商业短片\02_Footages\CamB\B001.mp4", "type": "视频 + 音频"},
+        ]
+        root, reason = rpb.infer_project_root(clips, rpb.DEFAULT_CONFIG)
+        self.assertEqual(root, r"E:\20261230_商业短片")
+        self.assertIn("matched_primary_footage(2)", reason)
+
+        # 不应把盘符根目录直接当作项目根目录
+        bad_clips = [{"filePath": r"D:\02_Footages\A001.mov", "type": "Video + Audio"}]
+        bad_root, _ = rpb.infer_project_root(bad_clips, rpb.DEFAULT_CONFIG)
+        self.assertIsNone(bad_root)
 
 
 if __name__ == "__main__":
