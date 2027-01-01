@@ -462,6 +462,56 @@ class TestPathEngine(unittest.TestCase):
         bad_root, _ = rpb.infer_project_root(bad_clips, rpb.DEFAULT_CONFIG)
         self.assertIsNone(bad_root)
 
+    def test_deliver_target_applied_once_per_project_and_respects_manual_change(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            proj_a_root = base / "ProjA"
+            proj_b_root = base / "ProjB"
+            (proj_a_root / "02_Footages").mkdir(parents=True)
+            (proj_b_root / "02_Footages").mkdir(parents=True)
+
+            store = rpb.ConfigStore(base / "cfg")
+            engine = rpb.PathLockEngine(store, online_checker=lambda r, v: Path(r).is_dir())
+
+            proj_a = FakeProject("uid-a", "ProjA", FakeFolder("Master", [
+                FakeClip(str(proj_a_root / "02_Footages/a.mov"), "Video + Audio")
+            ]))
+            proj_b = FakeProject("uid-b", "ProjB", FakeFolder("Master", [
+                FakeClip(str(proj_b_root / "02_Footages/b.mov"), "Video + Audio")
+            ]))
+
+            # 1. 项目 A 首次进入交付页：自动指向 ProjA/09_Output 一次
+            res1 = engine.sync_once(FakeResolve(proj_a, page="deliver"))
+            self.assertEqual(res1.status, "online")
+            self.assertEqual(proj_a.render_settings["TargetDir"], str(proj_a_root / "09_Output"))
+
+            # 2. 用户手动将交付位置改到自定义目录
+            custom_dir = str(base / "CustomExport")
+            proj_a.render_settings["TargetDir"] = custom_dir
+
+            # 3. 停留在交付页再次轮询：绝不再覆盖用户手动目录
+            res2 = engine.sync_once(FakeResolve(proj_a, page="deliver"))
+            self.assertEqual(proj_a.render_settings["TargetDir"], custom_dir)
+            self.assertNotIn(f"TargetDir={proj_a_root / '09_Output'}", res2.changed_settings)
+
+            # 4. 切到剪辑页再切回交付页（同一项目）：依然保留用户手动目录
+            engine.sync_once(FakeResolve(proj_a, page="edit"))
+            engine.sync_once(FakeResolve(proj_a, page="deliver"))
+            self.assertEqual(proj_a.render_settings["TargetDir"], custom_dir)
+
+            # 5. 用户主动点击强制同步（force=True）：重新指回 ProjA/09_Output
+            res_force = engine.sync_once(FakeResolve(proj_a, page="deliver"), force=True)
+            self.assertEqual(proj_a.render_settings["TargetDir"], str(proj_a_root / "09_Output"))
+            self.assertIn(f"TargetDir={proj_a_root / '09_Output'}", res_force.changed_settings)
+
+            # 6. 切换到项目 B：首次进交付页指向 ProjB/09_Output，随后再切回项目 A 也会重新指回一次
+            proj_a.render_settings["TargetDir"] = custom_dir
+            engine.sync_once(FakeResolve(proj_b, page="deliver"))
+            self.assertEqual(proj_b.render_settings["TargetDir"], str(proj_b_root / "09_Output"))
+
+            engine.sync_once(FakeResolve(proj_a, page="deliver"))
+            self.assertEqual(proj_a.render_settings["TargetDir"], str(proj_a_root / "09_Output"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-VERSION_DEFAULT = "1.0.0"
+VERSION_DEFAULT = "1.0.1"
 MIN_MACOS = "11.0"
 
 BASE = Path(__file__).resolve().parents[1]

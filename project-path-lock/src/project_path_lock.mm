@@ -16,6 +16,7 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDateTime>
 #include <QtCore/QDir>
+#include <QtCore/QEvent>
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
@@ -30,10 +31,12 @@
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 
+#include <QtWidgets/qabstractbutton.h>
 #include <QtWidgets/qaction.h>
 #include <QtWidgets/qapplication.h>
 #include <QtWidgets/qfiledialog.h>
 #include <QtWidgets/qlabel.h>
+#include <QtWidgets/qlineedit.h>
 #include <QtWidgets/qmenu.h>
 #include <QtWidgets/qmessagebox.h>
 #include <QtWidgets/qwidget.h>
@@ -198,6 +201,7 @@ static NSImage *pplSymbolImage(NSString *name, CGFloat ptSize, NSColor *tint) {
 @end
 
 @interface PPLTealCheckbox : NSButton
+@property(nonatomic, assign) BOOL isOrangeAccent;
 @end
 @implementation PPLTealCheckbox
 - (instancetype)initWithFrame:(NSRect)frameRect {
@@ -213,11 +217,18 @@ static NSImage *pplSymbolImage(NSString *name, CGFloat ptSize, NSColor *tint) {
     NSRect box = NSInsetRect(self.bounds, 1.0, 1.0);
     NSBezierPath *path = [NSBezierPath bezierPathWithRoundedRect:box xRadius:5.0 yRadius:5.0];
     if (self.state == NSControlStateValueOn) {
-        NSGradient *g = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithRed:42/255.0 green:218/255.0 blue:186/255.0 alpha:1.0]
-                                                      endingColor:[NSColor colorWithRed:20/255.0 green:160/255.0 blue:136/255.0 alpha:1.0]];
+        NSGradient *g = self.isOrangeAccent
+            ? [[NSGradient alloc] initWithStartingColor:[NSColor colorWithRed:255/255.0 green:168/255.0 blue:62/255.0 alpha:1.0]
+                                            endingColor:[NSColor colorWithRed:224/255.0 green:108/255.0 blue:22/255.0 alpha:1.0]]
+            : [[NSGradient alloc] initWithStartingColor:[NSColor colorWithRed:42/255.0 green:218/255.0 blue:186/255.0 alpha:1.0]
+                                            endingColor:[NSColor colorWithRed:20/255.0 green:160/255.0 blue:136/255.0 alpha:1.0]];
         [g drawInBezierPath:path angle:-90.0];
         path.lineWidth = 0.8;
-        [[NSColor colorWithRed:170/255.0 green:255/255.0 blue:240/255.0 alpha:0.55] setStroke];
+        if (self.isOrangeAccent) {
+            [[NSColor colorWithRed:255/255.0 green:222/255.0 blue:168/255.0 alpha:0.65] setStroke];
+        } else {
+            [[NSColor colorWithRed:170/255.0 green:255/255.0 blue:240/255.0 alpha:0.55] setStroke];
+        }
         [path stroke];
 
         NSBezierPath *check = [NSBezierPath bezierPath];
@@ -233,13 +244,18 @@ static NSImage *pplSymbolImage(NSString *name, CGFloat ptSize, NSColor *tint) {
         [[NSColor colorWithRed:11/255.0 green:24/255.0 blue:33/255.0 alpha:0.92] setFill];
         [path fill];
         path.lineWidth = 1.1;
-        [[NSColor colorWithRed:118/255.0 green:204/255.0 blue:214/255.0 alpha:0.42] setStroke];
+        if (self.isOrangeAccent) {
+            [[NSColor colorWithRed:255/255.0 green:166/255.0 blue:72/255.0 alpha:0.55] setStroke];
+        } else {
+            [[NSColor colorWithRed:118/255.0 green:204/255.0 blue:214/255.0 alpha:0.42] setStroke];
+        }
         [path stroke];
     }
 }
 @end
 
 @interface PPLInputPillView : NSView
+@property(nonatomic, assign) BOOL isOrangeAccent;
 @end
 @implementation PPLInputPillView
 - (void)drawRect:(NSRect)dirtyRect {
@@ -248,17 +264,30 @@ static NSImage *pplSymbolImage(NSString *name, CGFloat ptSize, NSColor *tint) {
     NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:b xRadius:8.0 yRadius:8.0];
     [NSGraphicsContext saveGraphicsState];
     [p addClip];
-    NSGradient *g = [[NSGradient alloc] initWithColorsAndLocations:
-        [NSColor colorWithRed:20/255.0 green:42/255.0 blue:56/255.0 alpha:0.62], 0.0,
-        [NSColor colorWithRed:10/255.0 green:24/255.0 blue:34/255.0 alpha:0.72], 1.0,
-        nil];
+    NSGradient *g = self.isOrangeAccent
+        ? [[NSGradient alloc] initWithColorsAndLocations:
+            [NSColor colorWithRed:74/255.0 green:42/255.0 blue:18/255.0 alpha:0.68], 0.0,
+            [NSColor colorWithRed:42/255.0 green:24/255.0 blue:11/255.0 alpha:0.78], 1.0,
+            nil]
+        : [[NSGradient alloc] initWithColorsAndLocations:
+            [NSColor colorWithRed:20/255.0 green:42/255.0 blue:56/255.0 alpha:0.62], 0.0,
+            [NSColor colorWithRed:10/255.0 green:24/255.0 blue:34/255.0 alpha:0.72], 1.0,
+            nil];
     [g drawInRect:b angle:-90.0];
     // 顶部玻璃微反光
-    [[NSColor colorWithRed:200/255.0 green:246/255.0 blue:255/255.0 alpha:0.14] setFill];
+    if (self.isOrangeAccent) {
+        [[NSColor colorWithRed:255/255.0 green:212/255.0 blue:158/255.0 alpha:0.20] setFill];
+    } else {
+        [[NSColor colorWithRed:200/255.0 green:246/255.0 blue:255/255.0 alpha:0.14] setFill];
+    }
     NSRectFillUsingOperation(NSMakeRect(b.origin.x + 8, b.origin.y + b.size.height - 1.2, b.size.width - 16, 1.0), NSCompositingOperationSourceOver);
     [NSGraphicsContext restoreGraphicsState];
-    p.lineWidth = 1.0;
-    [[NSColor colorWithRed:135/255.0 green:222/255.0 blue:234/255.0 alpha:0.34] setStroke];
+    p.lineWidth = self.isOrangeAccent ? 1.15 : 1.0;
+    if (self.isOrangeAccent) {
+        [[NSColor colorWithRed:255/255.0 green:168/255.0 blue:76/255.0 alpha:0.62] setStroke];
+    } else {
+        [[NSColor colorWithRed:135/255.0 green:222/255.0 blue:234/255.0 alpha:0.34] setStroke];
+    }
     [p stroke];
 }
 @end
@@ -548,7 +577,6 @@ struct PluginState {
     QString resolvedRenderInPlace;
     QString resolvedStillExport;
 
-    bool deliverManualOverride = false;
     bool suppressDialogRedirect = false;
 };
 
@@ -562,16 +590,18 @@ static PluginState g_state;
 static QProcess *g_bridgeProc = nullptr;
 static QByteArray g_stdoutBuf;
 static QTimer *g_syncTimer = nullptr;
+static QTimer *g_deliverBtnTimer = nullptr;
 static id g_mountObserver = nil;
 static id g_unmountObserver = nil;
 static QPointer<QLabel> g_toastLabel;
 static QTimer *g_toastTimer = nullptr;
+static QPointer<QLabel> g_deliverResetBtn;
 
 // 菜单项句柄
 static QPointer<QAction> g_enableAct;
 static QPointer<QAction> g_statusInfoAct;
 static QPointer<QAction> g_rootInfoAct;
-static QPointer<QAction> g_overrideInfoAct;
+static QPointer<QAction> g_resetDeliverAct;
 static QPointer<QAction> g_bindManualAct;
 static QPointer<QAction> g_syncNowAct;
 static QPointer<QAction> g_unbindAct;
@@ -774,11 +804,10 @@ static void refreshMenuInfo() {
             g_rootInfoAct->setText(QString("绑定目录：%1").arg(shortRoot));
         }
     }
-    if (g_overrideInfoAct) {
-        g_overrideInfoAct->setVisible(g_state.deliverManualOverride);
-        if (g_state.deliverManualOverride) {
-            g_overrideInfoAct->setText("交付目录：本次手动浏览放行中（点“立即同步”恢复）");
-        }
+    if (g_resetDeliverAct) {
+        const bool canResetDeliver = g_state.enabled && g_state.status == "online" &&
+            g_state.subdirOutputEnabled && !g_state.resolvedOutput.isEmpty();
+        g_resetDeliverAct->setEnabled(canResetDeliver);
     }
     if (g_unbindAct) {
         g_unbindAct->setEnabled(!g_state.projectId.isEmpty() && !g_state.projectRoot.isEmpty());
@@ -791,11 +820,238 @@ static void refreshMenuInfo() {
 }
 
 static void sendBridgeCommand(const QJsonObject &cmdObj);
+static void updateDeliverResetOverlay();
+
+static void requestResetDeliverTarget() {
+    if (g_state.status != "online" || g_state.projectRoot.isEmpty()) {
+        showToast("当前项目尚未绑定在线目录，无法指回导出目录");
+        return;
+    }
+    if (!g_state.subdirOutputEnabled || g_state.resolvedOutput.isEmpty()) {
+        showToast("交付导出目录未启用");
+        return;
+    }
+    QJsonObject req;
+    req["cmd"] = "apply_deliver_target";
+    req["targetDir"] = g_state.resolvedOutput;
+    sendBridgeCommand(req);
+}
+
+static QWidget *findResolveMainWindow() {
+    QWidget *best = nullptr;
+    qint64 bestArea = 0;
+    for (QWidget *w : QApplication::topLevelWidgets()) {
+        if (!w || !w->isVisible() || w->width() < 800 || w->height() < 500) continue;
+        const Qt::WindowType wt = w->windowType();
+        if (wt == Qt::Dialog || wt == Qt::Sheet || wt == Qt::Popup ||
+            wt == Qt::Tool || wt == Qt::ToolTip || wt == Qt::SplashScreen) {
+            continue;
+        }
+        const qint64 area = static_cast<qint64>(w->width()) * static_cast<qint64>(w->height());
+        if (area > bestArea) {
+            bestArea = area;
+            best = w;
+        }
+    }
+    return best;
+}
+
+static QWidget *findDeliverHostContainer(QAbstractButton *browseBtn, QWidget *win) {
+    if (!browseBtn || !win) return nullptr;
+    QWidget *cur = browseBtn->parentWidget();
+    QWidget *best = nullptr;
+    // 向上找第一个属于左侧渲染设置面板、且顶部空间足够放按钮（>= 34px）的局部容器（绝不取顶层 win）
+    for (int depth = 0; cur && cur != win && depth < 8; ++depth, cur = cur->parentWidget()) {
+        if (!cur->isVisible()) return nullptr;
+        const QPoint rel = browseBtn->mapTo(cur, QPoint(0, 0));
+        if (rel.y() >= 34 && cur->width() >= browseBtn->width() + 40 &&
+            cur->width() <= static_cast<int>(win->width() * 0.65)) {
+            best = cur;
+            break;
+        }
+    }
+    return best;
+}
+
+static QAbstractButton *findDeliverBrowseButton(QWidget *win, QWidget **outHost) {
+    if (outHost) *outHost = nullptr;
+    if (!win) return nullptr;
+    const int maxX = static_cast<int>(win->width() * 0.48);
+    const int maxY = static_cast<int>(win->height() * 0.48);
+    QAbstractButton *bestBtn = nullptr;
+    QWidget *bestHost = nullptr;
+    int bestScore = -1;
+
+    const QList<QAbstractButton *> buttons = win->findChildren<QAbstractButton *>();
+    for (QAbstractButton *btn : buttons) {
+        if (!btn || !btn->isVisible()) continue;
+        if (btn->property("_df_ppl_deliver_reset_btn").toBool()) continue;
+        const int bw = btn->width();
+        const int bh = btn->height();
+        if (bw < 28 || bw > 180 || bh < 14 || bh > 46) continue;
+
+        QString text = btn->text().trimmed();
+        text.remove('&');
+        text.remove("...");
+        text.remove(QStringLiteral("…"));
+        text = text.trimmed().toLower();
+        if (text != "browse" && text != QStringLiteral("浏览") && text != QStringLiteral("瀏覽")) {
+            continue;
+        }
+
+        const QPoint topLeft = btn->mapTo(win, QPoint(0, 0));
+        if (topLeft.x() < 0 || topLeft.y() < 0 || topLeft.x() > maxX || topLeft.y() > maxY) {
+            continue;
+        }
+
+        QWidget *host = findDeliverHostContainer(btn, win);
+        if (!host) continue;
+
+        int score = 1000 - topLeft.y();
+        const QList<QLineEdit *> edits = host->findChildren<QLineEdit *>();
+        for (QLineEdit *ed : edits) {
+            if (!ed || !ed->isVisible()) continue;
+            const QPoint edPos = ed->mapTo(win, QPoint(0, 0));
+            if (qAbs(edPos.y() - topLeft.y()) <= 16 && edPos.x() < topLeft.x()) {
+                score += 500;
+                break;
+            }
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestBtn = btn;
+            bestHost = host;
+        }
+    }
+    if (outHost) *outHost = bestHost;
+    return bestBtn;
+}
+
+class DeliverResetClickFilter : public QObject {
+public:
+    explicit DeliverResetClickFilter(QObject *parent = nullptr) : QObject(parent) {}
+protected:
+    bool eventFilter(QObject *obj, QEvent *event) override {
+        if (event && event->type() == QEvent::MouseButtonRelease) {
+            requestResetDeliverTarget();
+            return true;
+        }
+        return QObject::eventFilter(obj, event);
+    }
+};
+
+static void updateDeliverResetOverlay() {
+    const bool shouldShow = g_state.enabled &&
+        g_state.status == "online" &&
+        g_state.subdirOutputEnabled &&
+        !g_state.resolvedOutput.isEmpty() &&
+        g_state.currentPage.compare("deliver", Qt::CaseInsensitive) == 0;
+
+    if (!shouldShow) {
+        if (g_deliverResetBtn) g_deliverResetBtn->hide();
+        if (g_deliverBtnTimer && g_deliverBtnTimer->isActive()) g_deliverBtnTimer->stop();
+        return;
+    }
+
+    QWidget *win = findResolveMainWindow();
+    QWidget *host = nullptr;
+    QAbstractButton *browseBtn = win ? findDeliverBrowseButton(win, &host) : nullptr;
+    if (!win || !browseBtn || !host || QApplication::activeModalWidget() != nullptr) {
+        if (g_deliverResetBtn) g_deliverResetBtn->hide();
+        if (!g_deliverBtnTimer) {
+            g_deliverBtnTimer = new QTimer(QCoreApplication::instance());
+            g_deliverBtnTimer->setInterval(500);
+            QObject::connect(g_deliverBtnTimer, &QTimer::timeout, []() {
+                updateDeliverResetOverlay();
+            });
+        }
+        if (!g_deliverBtnTimer->isActive()) g_deliverBtnTimer->start();
+        return;
+    }
+
+    // 直接挂载到交付页「渲染设置」局部容器 host 内：
+    // 切离交付页或折叠面板时，Qt 会 0ms 同步隐藏，绝不会在剪辑页或弹窗上残留。
+    if (!g_deliverResetBtn || g_deliverResetBtn->parentWidget() != host) {
+        if (g_deliverResetBtn) g_deliverResetBtn->deleteLater();
+        QLabel *btn = new QLabel(QStringLiteral("↩ 导出目录"), host);
+        btn->setObjectName(QLatin1String("DFPPLDeliverResetBtn"));
+        btn->setProperty("_df_ppl_deliver_reset_btn", true);
+        btn->setAlignment(Qt::AlignCenter);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setAttribute(Qt::WA_Hover, true);
+        btn->setStyleSheet(
+            "QLabel {"
+            "  background-color: rgba(24, 34, 40, 238);"
+            "  color: #D9F2EE;"
+            "  border: 1px solid rgba(56, 206, 184, 195);"
+            "  border-radius: 12px;"
+            "  font-size: 11px;"
+            "  font-weight: 600;"
+            "  padding: 0px 4px;"
+            "}"
+            "QLabel:hover {"
+            "  background-color: rgba(31, 118, 108, 248);"
+            "  color: #FFFFFF;"
+            "  border: 1px solid #4EEAD4;"
+            "}"
+        );
+        btn->installEventFilter(new DeliverResetClickFilter(btn));
+        g_deliverResetBtn = btn;
+    }
+
+    g_deliverResetBtn->setToolTip(
+        QString("一键将交付输出位置指回项目导出目录：\n%1").arg(g_state.resolvedOutput));
+
+    const QPoint brTopLeft = browseBtn->mapTo(host, QPoint(0, 0));
+    const int btnW = qBound(76, browseBtn->width(), 96);
+    const int btnH = qBound(22, browseBtn->height(), 28);
+    // 严格定位在「浏览」按钮正上方（“文件名称”行右侧空白区），右边缘与「浏览」按钮对齐
+    const int x = brTopLeft.x() + browseBtn->width() - btnW;
+    int y = brTopLeft.y() - btnH - 10;
+
+    // 若上方存在「文件名称」输入框，直接与该行垂直居中对齐
+    int bestDy = 1000;
+    int alignedY = y;
+    const QList<QWidget *> siblings = host->findChildren<QWidget *>();
+    for (QWidget *sib : siblings) {
+        if (!sib || !sib->isVisible() || sib == browseBtn || sib == g_deliverResetBtn) continue;
+        if (sib->width() < 80 || sib->height() < 16 || sib->height() > 36) continue;
+        const QPoint sPos = sib->mapTo(host, QPoint(0, 0));
+        const int dy = brTopLeft.y() - sPos.y();
+        if (dy >= 20 && dy <= 52 && sPos.x() < brTopLeft.x() &&
+            sPos.x() + sib->width() <= x + 4 && dy < bestDy) {
+            bestDy = dy;
+            alignedY = sPos.y() + (sib->height() - btnH) / 2;
+        }
+    }
+    y = alignedY;
+    if (y < 4 || x < 4) {
+        g_deliverResetBtn->hide();
+        return;
+    }
+
+    g_deliverResetBtn->setGeometry(x, y, btnW, btnH);
+    g_deliverResetBtn->show();
+    g_deliverResetBtn->raise();
+
+    if (!g_deliverBtnTimer) {
+        g_deliverBtnTimer = new QTimer(QCoreApplication::instance());
+        g_deliverBtnTimer->setInterval(500);
+        QObject::connect(g_deliverBtnTimer, &QTimer::timeout, []() {
+            updateDeliverResetOverlay();
+        });
+    }
+    if (!g_deliverBtnTimer->isActive()) {
+        g_deliverBtnTimer->start();
+    }
+}
 
 static void requestSync(bool force) {
     if (!g_state.enabled && !force) {
         g_state.status = "disabled";
         refreshMenuInfo();
+        updateDeliverResetOverlay();
         return;
     }
     if (g_bridgeBusy) {
@@ -805,7 +1061,6 @@ static void requestSync(bool force) {
     QJsonObject req;
     req["cmd"] = "sync";
     req["force"] = force;
-    req["deliverManualOverride"] = g_state.deliverManualOverride;
     sendBridgeCommand(req);
 }
 
@@ -974,19 +1229,36 @@ static void handleBridgeResponse(const QJsonObject &resp) {
         return;
     }
 
+    if (cmd == "apply_deliver_target") {
+        if (resp.value("ok").toBool()) {
+            const QString targetDir = resp.value("targetDir").toString();
+            const QString folderName = QFileInfo(targetDir).fileName();
+            showToast(QString("已将交付输出目录指回：%1").arg(folderName.isEmpty() ? targetDir : folderName));
+            appendLog("DELIVER_TARGET_RESET -> " + targetDir);
+        } else {
+            const QString err = resp.value("error").toString();
+            if (err == "not_on_deliver_page") {
+                showToast("请先切换到交付页，再点击指回项目导出目录");
+            } else {
+                showToast("指回项目导出目录失败，请确认当前项目已绑定");
+            }
+            appendLog("DELIVER_TARGET_RESET_FAILED err=" + err);
+        }
+        return;
+    }
+
     if (cmd == "unbind_current") {
         g_state.projectRoot.clear();
         g_state.volumeRoot.clear();
         g_state.status = "unbound";
-        g_state.deliverManualOverride = false;
         refreshMenuInfo();
+        updateDeliverResetOverlay();
         showToast("已解除当前项目路径绑定");
         return;
     }
 
     if (cmd == "sync" || cmd == "bind_manual") {
         const QString prevProjId = g_state.projectId;
-        const QString prevPage = g_state.currentPage;
         const QString prevStatus = g_state.status;
 
         g_state.status = resp.value("status").toString("idle");
@@ -1002,15 +1274,6 @@ static void handleBridgeResponse(const QJsonObject &resp) {
         g_state.resolvedFootages = subdirs.value("footages").toString();
         g_state.resolvedRenderInPlace = subdirs.value("renderInPlace").toString();
         g_state.resolvedStillExport = subdirs.value("stillExport").toString();
-
-        // 切换项目或离开再进入交付页时，恢复交付目录锁定
-        if ((!prevProjId.isEmpty() && prevProjId != g_state.projectId) ||
-            (prevPage != "deliver" && g_state.currentPage == "deliver")) {
-            if (g_state.deliverManualOverride) {
-                g_state.deliverManualOverride = false;
-                appendLog("DELIVER_OVERRIDE_RESET project_or_page_changed");
-            }
-        }
 
         const QJsonArray changed = resp.value("changedSettings").toArray();
         if (!changed.isEmpty() || prevStatus != g_state.status || prevProjId != g_state.projectId) {
@@ -1034,6 +1297,7 @@ static void handleBridgeResponse(const QJsonObject &resp) {
         }
 
         refreshMenuInfo();
+        updateDeliverResetOverlay();
     }
 
     if (g_pendingForceSync) {
@@ -1193,17 +1457,16 @@ static QString pickDialogTargetDirectory(NSSavePanel *panel, const QStringList &
         return g_state.projectRoot;
     }
 
-    // 若用户在交付页点击“浏览”选导出目录，标记本次手动放行，避免之后被强行弹回
-    if (isOpenPanel && g_state.currentPage == "deliver" && g_state.subdirOutputEnabled) {
-        NSOpenPanel *op = (NSOpenPanel *)panel;
-        if (op.canChooseDirectories && !op.canChooseFiles) {
-            g_state.deliverManualOverride = true;
-            appendLog("DELIVER_MANUAL_BROWSE_DETECTED override=true");
-            refreshMenuInfo();
-            if (!g_state.resolvedOutput.isEmpty() && QDir(g_state.resolvedOutput).exists()) {
-                return g_state.resolvedOutput;
+    // 交付页上的「浏览 / 文件目标」弹窗（无论是 NSSavePanel 还是 NSOpenPanel）
+    // 均尊重用户当前已选位置，不再强行拉回项目导出目录（首次进入交付页已自动设过一次 TargetDir）。
+    if (g_state.currentPage.compare("deliver", Qt::CaseInsensitive) == 0) {
+        if (!combined.contains("subtitle") && !combined.contains("字幕") &&
+            !combined.contains(".srt") && !combined.contains(".ass") && !combined.contains("caption")) {
+            const bool stillDlg = !isOpenPanel &&
+                isStillExport(combined, QString::fromNSString(nsNameField), allowedTypes);
+            if (!stillDlg) {
+                return QString();
             }
-            return g_state.projectRoot;
         }
     }
 
@@ -1503,29 +1766,35 @@ static void openSettingsDialog() {
         addHeading(dirs, @"目录模板", @"勾选启用 · 相对项目根目录", teal, @"folder", NO);
         addHeading(behavior, @"智能行为开关", @"自动化保护与弹窗路由", orange, @"bolt", YES);
 
-        auto makeDirRow = [&](CGFloat y, NSString *sym, NSString *title, const QString &val, bool checked) -> std::pair<NSTextField *, PPLTealCheckbox *> {
+        NSColor *orangeIcon = color(255, 174, 82, 0.98);
+        NSColor *orangeLabel = color(255, 218, 172, 1.0);
+        NSColor *orangeMuted = color(236, 170, 102, 0.90);
+
+        auto makeDirRow = [&](CGFloat y, NSString *sym, NSString *title, const QString &val, bool checked, bool isAnchor = false) -> std::pair<NSTextField *, PPLTealCheckbox *> {
             PPLTealCheckbox *cb = [[PPLTealCheckbox alloc] initWithFrame:NSMakeRect(16, y + 4, 20, 20)];
+            cb.isOrangeAccent = isAnchor;
             cb.state = checked ? NSControlStateValueOn : NSControlStateValueOff;
             [dirs addSubview:cb];
 
-            addSymbol(dirs, sym, NSMakeRect(46, y + 6, 16, 16), 13.0, iconTint);
-            addLabel(dirs, title, NSMakeRect(70, y + 5, 184, 20), 12.5, white, NO);
+            addSymbol(dirs, sym, NSMakeRect(46, y + 6, 16, 16), 13.0, isAnchor ? orangeIcon : iconTint);
+            addLabel(dirs, title, NSMakeRect(70, y + 5, 184, 20), 12.5, isAnchor ? orangeLabel : white, isAnchor);
 
             PPLInputPillView *pill = [[PPLInputPillView alloc] initWithFrame:NSMakeRect(260, y, 326, 28)];
+            pill.isOrangeAccent = isAnchor;
             pill.alphaValue = checked ? 1.0 : 0.36;
             [dirs addSubview:pill];
 
-            addSymbol(pill, @"folder", NSMakeRect(10, 6, 15, 15), 12.0, iconTint);
+            addSymbol(pill, @"folder", NSMakeRect(10, 6, 15, 15), 12.0, isAnchor ? orangeIcon : iconTint);
             NSTextField *ed = [[NSTextField alloc] initWithFrame:NSMakeRect(32, 4, 268, 20)];
             ed.stringValue = val.toNSString();
-            ed.font = [NSFont systemFontOfSize:12.5];
-            ed.textColor = white;
+            ed.font = isAnchor ? [NSFont boldSystemFontOfSize:12.5] : [NSFont systemFontOfSize:12.5];
+            ed.textColor = isAnchor ? orangeLabel : white;
             ed.bordered = NO;
             ed.drawsBackground = NO;
             ed.focusRingType = NSFocusRingTypeNone;
             ed.enabled = checked;
             [pill addSubview:ed];
-            addSymbol(pill, @"chevron.right", NSMakeRect(306, 8, 10, 12), 10.5, muted);
+            addSymbol(pill, @"chevron.right", NSMakeRect(306, 8, 10, 12), 10.5, isAnchor ? orangeMuted : muted);
 
             PPLCheckboxLink *link = [[PPLCheckboxLink alloc] init];
             link.field = ed;
@@ -1537,14 +1806,15 @@ static void openSettingsDialog() {
             return {ed, cb};
         };
 
-        auto [edCache, cbCache] = makeDirRow(247, @"square.stack.3d.up", @"缓存目录 (CacheClip)", g_state.subdirCacheClip, g_state.subdirCacheClipEnabled);
-        auto [edProxy, cbProxy] = makeDirRow(214, @"network", @"代理媒体 (Proxy)", g_state.subdirProxy, g_state.subdirProxyEnabled);
-        auto [edGallery, cbGallery] = makeDirRow(181, @"photo", @"画廊静帧 (Gallery)", g_state.subdirGallery, g_state.subdirGalleryEnabled);
-        auto [edOutput, cbOutputDir] = makeDirRow(148, @"square.and.arrow.up", @"交付导出 (Deliver)", g_state.subdirOutput, g_state.subdirOutputEnabled);
-        auto [edSubtitles, cbSubtitlesDir] = makeDirRow(115, @"textformat", @"字幕弹窗 (Subtitles)", g_state.subdirSubtitles, g_state.subdirSubtitlesEnabled);
-        auto [edFootages, cbFootages] = makeDirRow(82, @"film", @"主素材锚点 (Footages)", g_state.subdirFootages, g_state.subdirFootagesEnabled);
-        auto [edRenderInPlace, cbRender] = makeDirRow(49, @"sparkles", @"原位渲染 (Render in Place)", g_state.subdirRenderInPlace, g_state.subdirRenderInPlaceEnabled);
-        auto [edStillExport, cbStill] = makeDirRow(16, @"play.rectangle", @"静帧导出 (Still Export)", g_state.subdirStillExport, g_state.subdirStillExportEnabled);
+        // 按项目目录编号升序排列，主素材锚点（02_Footages）置顶并用暖橙色高亮标识
+        auto [edFootages, cbFootages] = makeDirRow(247, @"film", @"主素材锚点 (Footages)", g_state.subdirFootages, g_state.subdirFootagesEnabled, true);
+        auto [edStillExport, cbStill] = makeDirRow(214, @"play.rectangle", @"静帧导出 (Still Export)", g_state.subdirStillExport, g_state.subdirStillExportEnabled);
+        auto [edRenderInPlace, cbRender] = makeDirRow(181, @"sparkles", @"原位渲染 (Render in Place)", g_state.subdirRenderInPlace, g_state.subdirRenderInPlaceEnabled);
+        auto [edSubtitles, cbSubtitlesDir] = makeDirRow(148, @"textformat", @"字幕弹窗 (Subtitles)", g_state.subdirSubtitles, g_state.subdirSubtitlesEnabled);
+        auto [edOutput, cbOutputDir] = makeDirRow(115, @"square.and.arrow.up", @"交付导出 (Deliver)", g_state.subdirOutput, g_state.subdirOutputEnabled);
+        auto [edCache, cbCache] = makeDirRow(82, @"square.stack.3d.up", @"缓存目录 (CacheClip)", g_state.subdirCacheClip, g_state.subdirCacheClipEnabled);
+        auto [edProxy, cbProxy] = makeDirRow(49, @"network", @"代理媒体 (Proxy)", g_state.subdirProxy, g_state.subdirProxyEnabled);
+        auto [edGallery, cbGallery] = makeDirRow(16, @"photo", @"画廊静帧 (Gallery)", g_state.subdirGallery, g_state.subdirGalleryEnabled);
 
         auto makeBehaviorRow = [&](CGFloat y, NSString *sym, NSString *title, bool checked) -> PPLTealCheckbox * {
             PPLBehaviorRowView *row = [[PPLBehaviorRowView alloc] initWithFrame:NSMakeRect(16, y, 572, 34)];
@@ -1560,7 +1830,7 @@ static void openSettingsDialog() {
 
         PPLTealCheckbox *cbAutoInfer = makeBehaviorRow(133, @"arrow.triangle.2.circlepath", @"自动从主素材锚点目录反推项目根目录（跳过模板与全局音效/图片库）", g_state.autoInferEnabled);
         PPLTealCheckbox *cbOffline = makeBehaviorRow(94, @"externaldrive", @"外置硬盘未连接时自动暂关渲染缓存（插盘后自动归位并恢复）", g_state.offlineProtectEnabled);
-        PPLTealCheckbox *cbDeliver = makeBehaviorRow(55, @"lock", @"锁定交付页导出目录（切预设自动钉回，手动浏览本次放行）", g_state.lockDeliverOutput);
+        PPLTealCheckbox *cbDeliver = makeBehaviorRow(55, @"lock", @"首次进入交付页自动指向项目导出目录（之后尊重手动修改）", g_state.lockDeliverOutput);
         PPLTealCheckbox *cbDialog = makeBehaviorRow(16, @"gearshape", @"系统保存/打开弹窗默认定位到当前项目对应目录", g_state.redirectFileDialogs);
 
         // 4. 底部操作栏
@@ -1638,7 +1908,6 @@ static void bindCurrentProjectManually() {
     g_state.suppressDialogRedirect = false;
 
     if (chosen.isEmpty()) return;
-    g_state.deliverManualOverride = false;
     QJsonObject req;
     req["cmd"] = "bind_manual";
     req["projectId"] = g_state.projectId;
@@ -1705,6 +1974,7 @@ static void installMenuAction() {
                 } else {
                     g_state.status = "disabled";
                     refreshMenuInfo();
+                    updateDeliverResetOverlay();
                     showToast("已暂停项目路径锁（恢复达芬奇原样）");
                 }
             });
@@ -1719,12 +1989,13 @@ static void installMenuAction() {
             rootInfo->setEnabled(false);
             g_rootInfoAct = rootInfo;
 
-            QAction *overrideInfo = sub->addAction("");
-            overrideInfo->setEnabled(false);
-            overrideInfo->setVisible(false);
-            g_overrideInfoAct = overrideInfo;
-
             sub->addSeparator();
+
+            QAction *resetDeliverAct = sub->addAction("一键将交付目录指回项目导出目录");
+            g_resetDeliverAct = resetDeliverAct;
+            QObject::connect(resetDeliverAct, &QAction::triggered, []() {
+                requestResetDeliverTarget();
+            });
 
             QAction *bindAct = sub->addAction("手动指定当前项目根目录…");
             g_bindManualAct = bindAct;
@@ -1732,10 +2003,9 @@ static void installMenuAction() {
                 bindCurrentProjectManually();
             });
 
-            QAction *syncNowAct = sub->addAction("立即同步所有目录（恢复交付锁定）");
+            QAction *syncNowAct = sub->addAction("立即同步所有目录");
             g_syncNowAct = syncNowAct;
             QObject::connect(syncNowAct, &QAction::triggered, []() {
-                g_state.deliverManualOverride = false;
                 requestSync(true);
                 showToast("正在同步当前项目全部目录…", 2000);
             });

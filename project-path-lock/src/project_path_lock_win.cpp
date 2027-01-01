@@ -45,6 +45,7 @@
 #include <QtGui/QPalette>
 #include <QtCore/QUrl>
 
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QAction>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCheckBox>
@@ -110,7 +111,6 @@ struct PluginState {
     QString resolvedRenderInPlace;
     QString resolvedStillExport;
 
-    bool deliverManualOverride = false;
     bool suppressDialogRedirect = false;
 };
 
@@ -124,13 +124,15 @@ static PluginState g_state;
 static QProcess *g_bridgeProc = nullptr;
 static QByteArray g_stdoutBuf;
 static QTimer *g_syncTimer = nullptr;
+static QTimer *g_deliverBtnTimer = nullptr;
 static QPointer<QLabel> g_toastLabel;
 static QTimer *g_toastTimer = nullptr;
+static QPointer<QPushButton> g_deliverResetBtn;
 
 static QPointer<QAction> g_enableAct;
 static QPointer<QAction> g_statusInfoAct;
 static QPointer<QAction> g_rootInfoAct;
-static QPointer<QAction> g_overrideInfoAct;
+static QPointer<QAction> g_resetDeliverAct;
 static QPointer<QAction> g_bindManualAct;
 static QPointer<QAction> g_syncNowAct;
 static QPointer<QAction> g_unbindAct;
@@ -383,11 +385,10 @@ static void refreshMenuInfo() {
             g_rootInfoAct->setText(QString::fromUtf8("绑定目录：%1").arg(shortRoot));
         }
     }
-    if (g_overrideInfoAct) {
-        g_overrideInfoAct->setVisible(g_state.deliverManualOverride);
-        if (g_state.deliverManualOverride) {
-            g_overrideInfoAct->setText(QString::fromUtf8("交付目录：本次手动浏览放行中（点“立即同步”恢复）"));
-        }
+    if (g_resetDeliverAct) {
+        const bool canResetDeliver = g_state.enabled && g_state.status == QLatin1String("online") &&
+            g_state.subdirOutputEnabled && !g_state.resolvedOutput.isEmpty();
+        g_resetDeliverAct->setEnabled(canResetDeliver);
     }
     if (g_unbindAct) {
         g_unbindAct->setEnabled(!g_state.projectId.isEmpty() && !g_state.projectRoot.isEmpty());
@@ -400,11 +401,226 @@ static void refreshMenuInfo() {
 }
 
 static void sendBridgeCommand(const QJsonObject &cmdObj);
+static void updateDeliverResetOverlay();
+
+static void requestResetDeliverTarget() {
+    if (g_state.status != QLatin1String("online") || g_state.projectRoot.isEmpty()) {
+        showToast(QString::fromUtf8("当前项目尚未绑定在线目录，无法指回导出目录"));
+        return;
+    }
+    if (!g_state.subdirOutputEnabled || g_state.resolvedOutput.isEmpty()) {
+        showToast(QString::fromUtf8("交付导出目录未启用"));
+        return;
+    }
+    QJsonObject req;
+    req["cmd"] = QStringLiteral("apply_deliver_target");
+    req["targetDir"] = g_state.resolvedOutput;
+    sendBridgeCommand(req);
+}
+
+static QWidget *findResolveMainWindow() {
+    QWidget *best = nullptr;
+    qint64 bestArea = 0;
+    for (QWidget *w : QApplication::topLevelWidgets()) {
+        if (!w || !w->isVisible() || w->width() < 800 || w->height() < 500) continue;
+        const Qt::WindowType wt = w->windowType();
+        if (wt == Qt::Dialog || wt == Qt::Sheet || wt == Qt::Popup ||
+            wt == Qt::Tool || wt == Qt::ToolTip || wt == Qt::SplashScreen) {
+            continue;
+        }
+        const qint64 area = static_cast<qint64>(w->width()) * static_cast<qint64>(w->height());
+        if (area > bestArea) {
+            bestArea = area;
+            best = w;
+        }
+    }
+    return best;
+}
+
+static QWidget *findDeliverHostContainer(QAbstractButton *browseBtn, QWidget *win) {
+    if (!browseBtn || !win) return nullptr;
+    QWidget *cur = browseBtn->parentWidget();
+    QWidget *best = nullptr;
+    for (int depth = 0; cur && cur != win && depth < 8; ++depth, cur = cur->parentWidget()) {
+        if (!cur->isVisible()) return nullptr;
+        const QPoint rel = browseBtn->mapTo(cur, QPoint(0, 0));
+        if (rel.y() >= 34 && cur->width() >= browseBtn->width() + 40 &&
+            cur->width() <= static_cast<int>(win->width() * 0.65)) {
+            best = cur;
+            break;
+        }
+    }
+    return best;
+}
+
+static QAbstractButton *findDeliverBrowseButton(QWidget *win, QWidget **outHost) {
+    if (outHost) *outHost = nullptr;
+    if (!win) return nullptr;
+    const int maxX = static_cast<int>(win->width() * 0.48);
+    const int maxY = static_cast<int>(win->height() * 0.48);
+    QAbstractButton *bestBtn = nullptr;
+    QWidget *bestHost = nullptr;
+    int bestScore = -1;
+
+    const QList<QAbstractButton *> buttons = win->findChildren<QAbstractButton *>();
+    for (QAbstractButton *btn : buttons) {
+        if (!btn || !btn->isVisible()) continue;
+        if (btn->property("_df_ppl_deliver_reset_btn").toBool()) continue;
+        const int bw = btn->width();
+        const int bh = btn->height();
+        if (bw < 28 || bw > 180 || bh < 14 || bh > 46) continue;
+
+        QString text = btn->text().trimmed();
+        text.remove('&');
+        text.remove(QStringLiteral("..."));
+        text.remove(QString::fromUtf8("…"));
+        text = text.trimmed().toLower();
+        if (text != QLatin1String("browse") &&
+            text != QString::fromUtf8("浏览") &&
+            text != QString::fromUtf8("瀏覽")) {
+            continue;
+        }
+
+        const QPoint topLeft = btn->mapTo(win, QPoint(0, 0));
+        if (topLeft.x() < 0 || topLeft.y() < 0 || topLeft.x() > maxX || topLeft.y() > maxY) {
+            continue;
+        }
+
+        QWidget *host = findDeliverHostContainer(btn, win);
+        if (!host) continue;
+
+        int score = 1000 - topLeft.y();
+        const QList<QLineEdit *> edits = host->findChildren<QLineEdit *>();
+        for (QLineEdit *ed : edits) {
+            if (!ed || !ed->isVisible()) continue;
+            const QPoint edPos = ed->mapTo(win, QPoint(0, 0));
+            if (qAbs(edPos.y() - topLeft.y()) <= 16 && edPos.x() < topLeft.x()) {
+                score += 500;
+                break;
+            }
+        }
+        if (score > bestScore) {
+            bestScore = score;
+            bestBtn = btn;
+            bestHost = host;
+        }
+    }
+    if (outHost) *outHost = bestHost;
+    return bestBtn;
+}
+
+static void updateDeliverResetOverlay() {
+    const bool shouldShow = g_state.enabled &&
+        g_state.status == QLatin1String("online") &&
+        g_state.subdirOutputEnabled &&
+        !g_state.resolvedOutput.isEmpty() &&
+        g_state.currentPage.compare(QLatin1String("deliver"), Qt::CaseInsensitive) == 0;
+
+    if (!shouldShow) {
+        if (g_deliverResetBtn) g_deliverResetBtn->hide();
+        if (g_deliverBtnTimer && g_deliverBtnTimer->isActive()) g_deliverBtnTimer->stop();
+        return;
+    }
+
+    QWidget *win = findResolveMainWindow();
+    QWidget *host = nullptr;
+    QAbstractButton *browseBtn = win ? findDeliverBrowseButton(win, &host) : nullptr;
+    if (!win || !browseBtn || !host || QApplication::activeModalWidget() != nullptr) {
+        if (g_deliverResetBtn) g_deliverResetBtn->hide();
+        if (!g_deliverBtnTimer) {
+            g_deliverBtnTimer = new QTimer(QCoreApplication::instance());
+            g_deliverBtnTimer->setInterval(500);
+            QObject::connect(g_deliverBtnTimer, &QTimer::timeout, []() {
+                updateDeliverResetOverlay();
+            });
+        }
+        if (!g_deliverBtnTimer->isActive()) g_deliverBtnTimer->start();
+        return;
+    }
+
+    if (!g_deliverResetBtn || g_deliverResetBtn->parentWidget() != host) {
+        if (g_deliverResetBtn) g_deliverResetBtn->deleteLater();
+        auto *btn = new QPushButton(QString::fromUtf8("↩ 导出目录"), host);
+        btn->setObjectName(QStringLiteral("DFPPLDeliverResetBtn"));
+        btn->setProperty("_df_ppl_deliver_reset_btn", true);
+        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(QStringLiteral(
+            "QPushButton {"
+            "  background-color: rgba(24, 34, 40, 238);"
+            "  color: #D9F2EE;"
+            "  border: 1px solid rgba(56, 206, 184, 195);"
+            "  border-radius: 12px;"
+            "  font-size: 11px;"
+            "  font-weight: 600;"
+            "  padding: 0px 4px;"
+            "}"
+            "QPushButton:hover {"
+            "  background-color: rgba(31, 118, 108, 248);"
+            "  color: #FFFFFF;"
+            "  border: 1px solid #4EEAD4;"
+            "}"
+            "QPushButton:pressed {"
+            "  background-color: rgba(22, 88, 80, 250);"
+            "}"
+        ));
+        QObject::connect(btn, &QPushButton::clicked, []() {
+            requestResetDeliverTarget();
+        });
+        g_deliverResetBtn = btn;
+    }
+
+    g_deliverResetBtn->setToolTip(
+        QString::fromUtf8("一键将交付输出位置指回项目导出目录：\n%1")
+            .arg(QDir::toNativeSeparators(g_state.resolvedOutput)));
+
+    const QPoint brTopLeft = browseBtn->mapTo(host, QPoint(0, 0));
+    const int btnW = qBound(76, browseBtn->width(), 96);
+    const int btnH = qBound(22, browseBtn->height(), 28);
+    const int x = brTopLeft.x() + browseBtn->width() - btnW;
+    int y = brTopLeft.y() - btnH - 10;
+
+    int bestDy = 1000;
+    int alignedY = y;
+    const QList<QWidget *> siblings = host->findChildren<QWidget *>();
+    for (QWidget *sib : siblings) {
+        if (!sib || !sib->isVisible() || sib == browseBtn || sib == g_deliverResetBtn) continue;
+        if (sib->width() < 80 || sib->height() < 16 || sib->height() > 36) continue;
+        const QPoint sPos = sib->mapTo(host, QPoint(0, 0));
+        const int dy = brTopLeft.y() - sPos.y();
+        if (dy >= 20 && dy <= 52 && sPos.x() < brTopLeft.x() &&
+            sPos.x() + sib->width() <= x + 4 && dy < bestDy) {
+            bestDy = dy;
+            alignedY = sPos.y() + (sib->height() - btnH) / 2;
+        }
+    }
+    y = alignedY;
+    if (y < 4 || x < 4) {
+        g_deliverResetBtn->hide();
+        return;
+    }
+
+    g_deliverResetBtn->setGeometry(x, y, btnW, btnH);
+    g_deliverResetBtn->show();
+    g_deliverResetBtn->raise();
+
+    if (!g_deliverBtnTimer) {
+        g_deliverBtnTimer = new QTimer(QCoreApplication::instance());
+        g_deliverBtnTimer->setInterval(500);
+        QObject::connect(g_deliverBtnTimer, &QTimer::timeout, []() {
+            updateDeliverResetOverlay();
+        });
+    }
+    if (!g_deliverBtnTimer->isActive()) {
+        g_deliverBtnTimer->start();
+    }
+}
 
 static void requestSync(bool force) {
     if (!g_state.enabled && !force) {
         g_state.status = QStringLiteral("disabled");
         refreshMenuInfo();
+        updateDeliverResetOverlay();
         return;
     }
     if (g_bridgeBusy) {
@@ -414,7 +630,6 @@ static void requestSync(bool force) {
     QJsonObject req;
     req["cmd"] = QStringLiteral("sync");
     req["force"] = force;
-    req["deliverManualOverride"] = g_state.deliverManualOverride;
     sendBridgeCommand(req);
 }
 
@@ -556,19 +771,36 @@ static void handleBridgeResponse(const QJsonObject &resp) {
         return;
     }
 
+    if (cmd == QLatin1String("apply_deliver_target")) {
+        if (resp.value("ok").toBool()) {
+            const QString targetDir = resp.value("targetDir").toString();
+            const QString folderName = QFileInfo(targetDir).fileName();
+            showToast(QString::fromUtf8("已将交付输出目录指回：%1").arg(folderName.isEmpty() ? targetDir : folderName));
+            appendLog(QStringLiteral("DELIVER_TARGET_RESET -> ") + targetDir);
+        } else {
+            const QString err = resp.value("error").toString();
+            if (err == QLatin1String("not_on_deliver_page")) {
+                showToast(QString::fromUtf8("请先切换到交付页，再点击指回项目导出目录"));
+            } else {
+                showToast(QString::fromUtf8("指回项目导出目录失败，请确认当前项目已绑定"));
+            }
+            appendLog(QStringLiteral("DELIVER_TARGET_RESET_FAILED err=") + err);
+        }
+        return;
+    }
+
     if (cmd == QLatin1String("unbind_current")) {
         g_state.projectRoot.clear();
         g_state.volumeRoot.clear();
         g_state.status = QStringLiteral("unbound");
-        g_state.deliverManualOverride = false;
         refreshMenuInfo();
+        updateDeliverResetOverlay();
         showToast(QString::fromUtf8("已解除当前项目路径绑定"));
         return;
     }
 
     if (cmd == QLatin1String("sync") || cmd == QLatin1String("bind_manual")) {
         const QString prevProjId = g_state.projectId;
-        const QString prevPage = g_state.currentPage;
         const QString prevStatus = g_state.status;
 
         g_state.status = resp.value("status").toString(QStringLiteral("idle"));
@@ -584,14 +816,6 @@ static void handleBridgeResponse(const QJsonObject &resp) {
         g_state.resolvedFootages = subdirs.value("footages").toString();
         g_state.resolvedRenderInPlace = subdirs.value("renderInPlace").toString();
         g_state.resolvedStillExport = subdirs.value("stillExport").toString();
-
-        if ((!prevProjId.isEmpty() && prevProjId != g_state.projectId) ||
-            (prevPage != QLatin1String("deliver") && g_state.currentPage == QLatin1String("deliver"))) {
-            if (g_state.deliverManualOverride) {
-                g_state.deliverManualOverride = false;
-                appendLog(QStringLiteral("DELIVER_OVERRIDE_RESET project_or_page_changed"));
-            }
-        }
 
         const QJsonArray changed = resp.value("changedSettings").toArray();
         if (!changed.isEmpty() || prevStatus != g_state.status || prevProjId != g_state.projectId) {
@@ -614,6 +838,7 @@ static void handleBridgeResponse(const QJsonObject &resp) {
         }
 
         refreshMenuInfo();
+        updateDeliverResetOverlay();
     }
 
     if (g_pendingForceSync) {
@@ -751,14 +976,15 @@ static QString pickQtDialogTargetDirectory(QFileDialog *dlg) {
         return g_state.projectRoot;
     }
 
-    if (isOpen && dirOnly && g_state.currentPage == QLatin1String("deliver") && g_state.subdirOutputEnabled) {
-        g_state.deliverManualOverride = true;
-        appendLog(QStringLiteral("DELIVER_MANUAL_BROWSE_DETECTED override=true"));
-        refreshMenuInfo();
-        if (!g_state.resolvedOutput.isEmpty() && QDir(g_state.resolvedOutput).exists()) {
-            return g_state.resolvedOutput;
+    if (g_state.currentPage.compare(QLatin1String("deliver"), Qt::CaseInsensitive) == 0) {
+        if (!combined.contains(QStringLiteral("subtitle")) && !combined.contains(QString::fromUtf8("字幕")) &&
+            !combined.contains(QStringLiteral(".srt")) && !combined.contains(QStringLiteral(".ass")) &&
+            !combined.contains(QStringLiteral("caption"))) {
+            const bool stillDlg = !isOpen && isStillExportDialog(combined, filters);
+            if (!stillDlg) {
+                return QString();
+            }
         }
-        return g_state.projectRoot;
     }
 
     if (isOpen && dirOnly && g_state.currentPage != QLatin1String("deliver")) {
@@ -1064,26 +1290,45 @@ static void openSettingsDialog() {
         QCheckBox *cb = nullptr;
         QLineEdit *ed = nullptr;
     };
-    auto addDirRow = [&](int row, const QString &label, const QString &val, bool checked) -> DirRowHandles {
+    auto addDirRow = [&](int row, const QString &label, const QString &val, bool checked, bool isAnchor = false) -> DirRowHandles {
         auto *cb = new QCheckBox(label, dirsCard);
         cb->setChecked(checked);
         cb->setMinimumWidth(220);
         auto *ed = new QLineEdit(val, dirsCard);
         ed->setEnabled(checked);
+        if (isAnchor) {
+            cb->setStyleSheet(QStringLiteral(
+                "QCheckBox { color: #FFD9AC; font-weight: 700; }"
+                "QCheckBox::indicator { border: 1px solid rgba(255, 168, 76, 170); background-color: rgba(42, 24, 11, 200); }"
+                "QCheckBox::indicator:checked { background-color: #F59430; border: 1px solid #FFD8A0; }"
+            ));
+            ed->setStyleSheet(QStringLiteral(
+                "QLineEdit {"
+                "  background-color: rgba(66, 36, 14, 210);"
+                "  color: #FFD9AC;"
+                "  font-weight: 700;"
+                "  border: 1px solid rgba(255, 168, 76, 165);"
+                "  border-radius: 7px;"
+                "  padding: 5px 10px;"
+                "}"
+                "QLineEdit:disabled { color: rgba(255, 217, 172, 95); background-color: rgba(42, 24, 11, 100); }"
+            ));
+        }
         QObject::connect(cb, &QCheckBox::toggled, ed, &QLineEdit::setEnabled);
         grid->addWidget(cb, row, 0);
         grid->addWidget(ed, row, 1);
         return {cb, ed};
     };
 
-    auto rCache = addDirRow(0, QString::fromUtf8("缓存目录 (CacheClip)"), g_state.subdirCacheClip, g_state.subdirCacheClipEnabled);
-    auto rProxy = addDirRow(1, QString::fromUtf8("代理媒体 (Proxy)"), g_state.subdirProxy, g_state.subdirProxyEnabled);
-    auto rGallery = addDirRow(2, QString::fromUtf8("画廊静帧 (Gallery)"), g_state.subdirGallery, g_state.subdirGalleryEnabled);
-    auto rOutput = addDirRow(3, QString::fromUtf8("交付导出 (Deliver)"), g_state.subdirOutput, g_state.subdirOutputEnabled);
-    auto rSubtitles = addDirRow(4, QString::fromUtf8("字幕弹窗 (Subtitles)"), g_state.subdirSubtitles, g_state.subdirSubtitlesEnabled);
-    auto rFootages = addDirRow(5, QString::fromUtf8("主素材锚点 (Footages)"), g_state.subdirFootages, g_state.subdirFootagesEnabled);
-    auto rRender = addDirRow(6, QString::fromUtf8("原位渲染 (Render in Place)"), g_state.subdirRenderInPlace, g_state.subdirRenderInPlaceEnabled);
-    auto rStill = addDirRow(7, QString::fromUtf8("静帧导出 (Still Export)"), g_state.subdirStillExport, g_state.subdirStillExportEnabled);
+    // 按项目目录编号升序排列，主素材锚点（02_Footages）置顶并用暖橙色高亮标识
+    auto rFootages = addDirRow(0, QString::fromUtf8("主素材锚点 (Footages)"), g_state.subdirFootages, g_state.subdirFootagesEnabled, true);
+    auto rStill = addDirRow(1, QString::fromUtf8("静帧导出 (Still Export)"), g_state.subdirStillExport, g_state.subdirStillExportEnabled);
+    auto rRender = addDirRow(2, QString::fromUtf8("原位渲染 (Render in Place)"), g_state.subdirRenderInPlace, g_state.subdirRenderInPlaceEnabled);
+    auto rSubtitles = addDirRow(3, QString::fromUtf8("字幕弹窗 (Subtitles)"), g_state.subdirSubtitles, g_state.subdirSubtitlesEnabled);
+    auto rOutput = addDirRow(4, QString::fromUtf8("交付导出 (Deliver)"), g_state.subdirOutput, g_state.subdirOutputEnabled);
+    auto rCache = addDirRow(5, QString::fromUtf8("缓存目录 (CacheClip)"), g_state.subdirCacheClip, g_state.subdirCacheClipEnabled);
+    auto rProxy = addDirRow(6, QString::fromUtf8("代理媒体 (Proxy)"), g_state.subdirProxy, g_state.subdirProxyEnabled);
+    auto rGallery = addDirRow(7, QString::fromUtf8("画廊静帧 (Gallery)"), g_state.subdirGallery, g_state.subdirGalleryEnabled);
     dirsLayout->addLayout(grid);
     rootLayout->addWidget(dirsCard);
 
@@ -1105,7 +1350,7 @@ static void openSettingsDialog() {
     };
     auto *cbAutoInfer = addBeh(QString::fromUtf8("自动从主素材锚点目录反推项目根目录（跳过模板与全局音效/图片库）"), g_state.autoInferEnabled);
     auto *cbOffline = addBeh(QString::fromUtf8("外置硬盘未连接时自动暂关渲染缓存（插盘后自动归位并恢复）"), g_state.offlineProtectEnabled);
-    auto *cbDeliver = addBeh(QString::fromUtf8("锁定交付页导出目录（切预设自动钉回，手动浏览本次放行）"), g_state.lockDeliverOutput);
+    auto *cbDeliver = addBeh(QString::fromUtf8("首次进入交付页自动指向项目导出目录（之后尊重手动修改）"), g_state.lockDeliverOutput);
     auto *cbDialog = addBeh(QString::fromUtf8("系统保存/打开弹窗默认定位到当前项目对应目录"), g_state.redirectFileDialogs);
     rootLayout->addWidget(behCard);
 
@@ -1171,7 +1416,6 @@ static void bindCurrentProjectManually() {
     g_state.suppressDialogRedirect = false;
 
     if (chosen.isEmpty()) return;
-    g_state.deliverManualOverride = false;
     QJsonObject req;
     req["cmd"] = QStringLiteral("bind_manual");
     req["projectId"] = g_state.projectId;
@@ -1238,6 +1482,7 @@ static void installMenuAction() {
                 } else {
                     g_state.status = QStringLiteral("disabled");
                     refreshMenuInfo();
+                    updateDeliverResetOverlay();
                     showToast(QString::fromUtf8("已暂停项目路径锁（恢复达芬奇原样）"));
                 }
             });
@@ -1252,12 +1497,13 @@ static void installMenuAction() {
             rootInfo->setEnabled(false);
             g_rootInfoAct = rootInfo;
 
-            QAction *overrideInfo = sub->addAction(QString());
-            overrideInfo->setEnabled(false);
-            overrideInfo->setVisible(false);
-            g_overrideInfoAct = overrideInfo;
-
             sub->addSeparator();
+
+            QAction *resetDeliverAct = sub->addAction(QString::fromUtf8("一键将交付目录指回项目导出目录"));
+            g_resetDeliverAct = resetDeliverAct;
+            QObject::connect(resetDeliverAct, &QAction::triggered, []() {
+                requestResetDeliverTarget();
+            });
 
             QAction *bindAct = sub->addAction(QString::fromUtf8("手动指定当前项目根目录…"));
             g_bindManualAct = bindAct;
@@ -1265,10 +1511,9 @@ static void installMenuAction() {
                 bindCurrentProjectManually();
             });
 
-            QAction *syncNowAct = sub->addAction(QString::fromUtf8("立即同步所有目录（恢复交付锁定）"));
+            QAction *syncNowAct = sub->addAction(QString::fromUtf8("立即同步所有目录"));
             g_syncNowAct = syncNowAct;
             QObject::connect(syncNowAct, &QAction::triggered, []() {
-                g_state.deliverManualOverride = false;
                 requestSync(true);
                 showToast(QString::fromUtf8("正在同步当前项目全部目录…"), 2000);
             });

@@ -12,9 +12,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (default 1.0.0)"
+        description: "Release version (default 1.0.1)"
         required: false
-        default: "1.0.0"
+        default: "1.0.1"
 
 permissions:
   contents: read
@@ -58,7 +58,7 @@ jobs:
 
       - name: Build Windows x64 plugin, standalone bridge, and single-file installer
         shell: cmd
-        run: python scripts/build_windows_release.py ${{ inputs.version && format('--version {0}', inputs.version) || '--version 1.0.0' }}
+        run: python scripts/build_windows_release.py ${{ inputs.version && format('--version {0}', inputs.version) || '--version 1.0.1' }}
 
       - name: Check Python scripts
         shell: cmd

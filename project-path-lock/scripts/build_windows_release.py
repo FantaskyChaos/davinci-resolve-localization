@@ -25,7 +25,7 @@ SRC_MANIFEST = BASE / "src" / "win_installer_gui.manifest"
 SRC_APP_ICON = REPO_ROOT / "font-search-picker" / "assets" / "dirty-fish-avatar.ico"
 SRC_AVATAR = BASE / "assets" / "dirty-fish-ip.png"
 BUILD_DIR = BASE / "build" / "win64"
-RELEASE_DEFAULT = "1.0.0"
+RELEASE_DEFAULT = "1.0.1"
 EXPECTED_HID_EXPORTS = {"HidD_GetHidGuid", "HidD_GetAttributes", "HidP_GetCaps"}
 
 

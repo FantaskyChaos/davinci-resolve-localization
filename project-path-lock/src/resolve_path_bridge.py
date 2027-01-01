@@ -637,6 +637,17 @@ class PathLockEngine:
         self.store = store
         self.online_checker = online_checker or is_project_root_online
         self._last_deliver_target_applied: dict[str, str] = {}
+        self._active_project_id: str = ""
+
+    def clear_deliver_applied(self, project_id: str | None = None) -> None:
+        if project_id:
+            self._last_deliver_target_applied.pop(project_id, None)
+        else:
+            self._last_deliver_target_applied.clear()
+
+    def mark_deliver_applied(self, project_id: str, target_dir: str) -> None:
+        if project_id and target_dir:
+            self._last_deliver_target_applied[project_id] = os.path.normpath(target_dir)
 
     def bind_project_manually(self, project_id: str, project_name: str, project_root: str) -> dict[str, Any]:
         norm_root = os.path.normpath(project_root)
@@ -689,6 +700,12 @@ class PathLockEngine:
             current_page=current_page,
             subdir_enabled=dict(enabled_dirs),
         )
+
+        # 切换项目时重置上一项目的“交付页已自动指回一次”记录
+        if proj_id != self._active_project_id:
+            if self._active_project_id:
+                self._last_deliver_target_applied.pop(self._active_project_id, None)
+            self._active_project_id = proj_id
 
         # 1. 模板项目跳过
         if is_template_project(proj_name, proj_id, cfg):
@@ -835,20 +852,25 @@ class PathLockEngine:
         elif newly_bound:
             out.toast = f"已自动绑定项目目录：{Path(project_root).name}"
 
-        # 6. 交付页导出目录锁定（严格仅在用户已处于 deliver 页面且非手动 Browse 放行时执行！）
+        # 6. 交付页导出目录单次指向：
+        #    每个项目首次进入 deliver 页时自动将 TargetDir 设为项目导出目录一次，
+        #    之后同一项目内无论停留在交付页还是切页再回来均不再覆写，尊重用户的手动更改；
+        #    仅当 force=True（用户主动点“立即同步”/手动重绑）或目标导出路径变更时重新应用。
         # 注意：达芬奇官方 API 在非 deliver 页面调用 SetRenderSettings 会强制把界面切到交付页，
         # 因此无论 force 是否为 True，非 deliver 页面严禁调用 SetRenderSettings！
         if enabled_dirs.get("output", True) and cfg.get("lockDeliverOutput", True) and not deliver_manual_override:
             if current_page.lower() == "deliver":
                 target_output = out.subdirs["output"]
-                try:
-                    os.makedirs(target_output, exist_ok=True)
-                    if proj.SetRenderSettings({"TargetDir": target_output}):
-                        if self._last_deliver_target_applied.get(proj_id) != target_output or force:
-                            self._last_deliver_target_applied[proj_id] = target_output
+                norm_target = os.path.normpath(target_output)
+                already_applied = self._last_deliver_target_applied.get(proj_id) == norm_target
+                if force or not already_applied:
+                    try:
+                        os.makedirs(target_output, exist_ok=True)
+                        if proj.SetRenderSettings({"TargetDir": target_output}):
+                            self._last_deliver_target_applied[proj_id] = norm_target
                             out.changed_settings.append(f"TargetDir={target_output}")
-                except Exception:
-                    pass
+                    except Exception:
+                        pass
 
         return out
 
@@ -944,17 +966,42 @@ def serve_stdio() -> int:
                 pid = str(req.get("projectId") or "")
                 if pid:
                     store.remove_binding(pid)
+                    engine.clear_deliver_applied(pid)
                 payload = {"ok": True, "projectId": pid}
             elif cmd == "apply_deliver_target":
                 store.reload()
-                target_dir = str(req.get("targetDir") or "")
+                target_dir = str(req.get("targetDir") or "").strip()
                 ok = False
-                if resolve_obj is not None and target_dir:
-                    proj = resolve_obj.GetProjectManager().GetCurrentProject()
-                    if proj:
-                        os.makedirs(target_dir, exist_ok=True)
-                        ok = bool(proj.SetRenderSettings({"TargetDir": target_dir}))
-                payload = {"ok": ok, "targetDir": target_dir}
+                err = ""
+                if resolve_obj is None:
+                    err = "resolve_not_connected"
+                else:
+                    pm = resolve_obj.GetProjectManager()
+                    proj = pm.GetCurrentProject() if pm else None
+                    current_page = str(resolve_obj.GetCurrentPage() or "")
+                    if not proj:
+                        err = "no_project"
+                    elif current_page.lower() != "deliver":
+                        err = "not_on_deliver_page"
+                    else:
+                        pname = str(proj.GetName() or "")
+                        pid = str(proj.GetUniqueId() if hasattr(proj, "GetUniqueId") else pname)
+                        if not target_dir:
+                            binding = store.get_binding(pid)
+                            if binding and binding.get("projectRoot"):
+                                target_dir = resolve_project_subdirs(
+                                    str(binding["projectRoot"]), store.config, binding
+                                )["output"]
+                        if not target_dir:
+                            err = "project_not_bound"
+                        else:
+                            os.makedirs(target_dir, exist_ok=True)
+                            ok = bool(proj.SetRenderSettings({"TargetDir": target_dir}))
+                            if ok:
+                                engine.mark_deliver_applied(pid, target_dir)
+                            else:
+                                err = "set_render_settings_failed"
+                payload = {"ok": ok, "targetDir": target_dir, "error": err}
             elif cmd == "scan_orphans":
                 store.reload()
                 payload = {"ok": True, "items": scan_orphan_local_caches(store)}
