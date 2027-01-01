@@ -980,7 +980,7 @@ static QString pickQtDialogTargetDirectory(QFileDialog *dlg) {
         if (!combined.contains(QStringLiteral("subtitle")) && !combined.contains(QString::fromUtf8("字幕")) &&
             !combined.contains(QStringLiteral(".srt")) && !combined.contains(QStringLiteral(".ass")) &&
             !combined.contains(QStringLiteral("caption"))) {
-            const bool stillDlg = !isOpen && isStillExportDialog(combined, filters);
+            const bool stillDlg = !isOpen && isStillExportWin(combined, filters);
             if (!stillDlg) {
                 return QString();
             }
